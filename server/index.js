@@ -461,15 +461,6 @@ app.get('/api/dashboard/trends', (req, res) => {
 // ============================================================
 // WEBSOCKET
 // ============================================================
-io.on('connection', (socket) => {
-  socket.on('watch:device', (deviceId) => socket.join(`device:${deviceId}`));
-  socket.on('unwatch:device', (deviceId) => socket.leave(`device:${deviceId}`));
-  socket.on('agent:screen', (data) => io.to(`device:${data.deviceId}`).emit('live:screen', data));
-  socket.on('live:watch', (deviceId) => { liveWatching.add(deviceId); });
-  socket.on('live:stop', (deviceId) => { liveWatching.delete(deviceId); });
-  socket.on('disconnect', () => { if (io.engine.clientsCount === 0) liveWatching.clear(); });
-});
-
 // ============================================================
 // LIVE STREAMING
 // ============================================================
@@ -487,22 +478,32 @@ app.post('/api/live/frame', express.json({ limit: '10mb' }), (req, res) => {
 });
 
 // ============================================================
+// WEBSOCKET
+// ============================================================
+io.on('connection', (socket) => {
+  socket.on('watch:device', (deviceId) => socket.join(`device:${deviceId}`));
+  socket.on('unwatch:device', (deviceId) => socket.leave(`device:${deviceId}`));
+  socket.on('agent:screen', (data) => io.to(`device:${data.deviceId}`).emit('live:screen', data));
+  socket.on('live:watch', (deviceId) => { liveWatching.add(deviceId); });
+  socket.on('live:stop', (deviceId) => { liveWatching.delete(deviceId); });
+  socket.on('disconnect', () => { if (io.engine.clientsCount === 0) liveWatching.clear(); });
+});
+
+// ============================================================
 // SERVE FRONTEND (production) — must be LAST
 // ============================================================
 const distPath = path.join(__dirname, '..', 'dist');
+const indexHtml = path.join(distPath, 'index.html');
 if (fs.existsSync(distPath)) {
   app.use(express.static(distPath));
-  app.use((req, res, next) => {
-    if (req.method !== 'GET') return next();
-    if (req.path.startsWith('/api/') || req.path.startsWith('/screenshots/') || req.path.startsWith('/socket.io/')) {
-      return next();
-    }
-    const indexFile = path.join(distPath, 'index.html');
-    if (fs.existsSync(indexFile)) {
-      return res.sendFile(indexFile);
-    }
-    next();
-  });
+  // SPA catch-all — serve index.html for any non-API route
+  app.use('/live', (req, res) => res.sendFile(indexHtml));
+  app.use('/dashboard', (req, res) => res.sendFile(indexHtml));
+  app.use('/employees', (req, res) => res.sendFile(indexHtml));
+  app.use('/devices', (req, res) => res.sendFile(indexHtml));
+  app.use('/screenshots', (req, res) => res.sendFile(indexHtml));
+  app.use('/reports', (req, res) => res.sendFile(indexHtml));
+  app.use('/settings', (req, res) => res.sendFile(indexHtml));
 }
 
 // ============================================================
