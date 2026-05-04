@@ -1,7 +1,7 @@
 // ============================================================
 // EmpMonitor Mac Agent — for testing on macOS
 // ============================================================
-// Run: node agent-mac.js "http://SERVER_IP:3001" "Employee Name" "admin123"
+// Run: node agent-mac.js "http://SERVER_IP:3001" "Employee Name" "[your-password]"
 // ============================================================
 
 const { exec } = require('child_process');

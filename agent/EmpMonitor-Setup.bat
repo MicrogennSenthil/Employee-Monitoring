@@ -11,11 +11,13 @@ setlocal ENABLEDELAYEDEXPANSION
 :: 5. Starts agent hidden in background
 :: ============================================================
 
-:: ===== ADMIN CONFIG — CHANGE THESE =====
-set SERVER_URL=http://192.168.1.186:3001
+:: ===== ADMIN CONFIG — SET THESE BEFORE DISTRIBUTING =====
+:: Replace YOUR_SERVER_IP with your actual server IP or domain
+:: Example: set SERVER_URL=http://192.168.1.100:3001
+:: Example: set SERVER_URL=https://sentinel.yourdomain.com
+set SERVER_URL=http://YOUR_SERVER_IP:3001
 set GITHUB_REPO=https://raw.githubusercontent.com/dhayalandhina/employee-monitor/main/agent
-set ADMIN_PASSWORD=admin123
-:: ========================================
+:: =========================================================
 
 title EmpMonitor Setup
 color 0A
@@ -157,7 +159,7 @@ echo  [4/5] Configuring auto-start...
 echo @echo off
 echo cd /d "%INSTALL_DIR%"
 echo :loop
-echo "%NODE_EXE%" "%INSTALL_DIR%\agent.js" "%SERVER_URL%" "%EMPLOYEE_NAME%" "%ADMIN_PASSWORD%"
+echo "%NODE_EXE%" "%INSTALL_DIR%\agent.js" "%SERVER_URL%" "%EMPLOYEE_NAME%"
 echo timeout /t 10 /nobreak ^>nul
 echo goto loop
 ) > "%INSTALL_DIR%\start.bat"

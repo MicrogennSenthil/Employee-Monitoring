@@ -133,6 +133,21 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_activity_device_date ON activity_logs(device_id, timestamp);
   CREATE INDEX IF NOT EXISTS idx_screenshots_device_date ON screenshots(device_id, timestamp);
   CREATE INDEX IF NOT EXISTS idx_reports_device_date ON daily_reports(device_id, date);
+
+  CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'gemini',
+    key_value TEXT NOT NULL,
+    is_active INTEGER DEFAULT 1,
+    created_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
 `);
 
 // ============================================================
@@ -141,8 +156,9 @@ db.exec(`
 const adminExists = db.prepare('SELECT COUNT(*) as count FROM admins').get();
 if (adminExists.count === 0) {
   const adminId = uuidv4();
-  const hashedPassword = bcrypt.hashSync('admin123', 10);
-  db.prepare('INSERT INTO admins (id, email, password, name) VALUES (?, ?, ?, ?)').run(adminId, 'admin@company.com', hashedPassword, 'Admin');
+  const defaultPassword = process.env.ADMIN_PASSWORD || 'change-me-on-first-login';
+  const hashedPassword = bcrypt.hashSync(defaultPassword, 10);
+  db.prepare('INSERT INTO admins (id, email, password, name) VALUES (?, ?, ?, ?)').run(adminId, process.env.ADMIN_EMAIL || 'admin@company.com', hashedPassword, 'Admin');
 
   // Demo employees
   const demoEmployees = [
@@ -247,8 +263,317 @@ app.post('/api/auth/change-password', (req, res) => {
 });
 
 // ============================================================
-// EMPLOYEE MANAGEMENT
+// API KEY MANAGEMENT
 // ============================================================
+app.get('/api/settings/keys', (req, res) => {
+  const rows = db.prepare('SELECT id, name, provider, is_active, created_at, key_value FROM api_keys ORDER BY created_at DESC').all();
+  const keys = rows.map(k => ({
+    id: k.id, name: k.name, provider: k.provider, is_active: k.is_active, created_at: k.created_at,
+    masked: k.key_value.slice(0, 6) + '############' + k.key_value.slice(-4),
+  }));
+  res.json(keys);
+});
+
+app.post('/api/settings/keys', (req, res) => {
+  const { name, provider, key_value } = req.body;
+  if (!name || !key_value) return res.status(400).json({ error: 'name and key_value required' });
+  const id = uuidv4();
+  db.prepare('INSERT INTO api_keys (id, name, provider, key_value) VALUES (?, ?, ?, ?)').run(id, name, provider || 'gemini', key_value.trim());
+  res.json({ id, name, provider: provider || 'gemini', message: 'API key saved' });
+});
+
+app.patch('/api/settings/keys/:id', (req, res) => {
+  const { is_active } = req.body;
+  db.prepare('UPDATE api_keys SET is_active = ? WHERE id = ?').run(is_active ? 1 : 0, req.params.id);
+  res.json({ message: 'Updated' });
+});
+
+app.delete('/api/settings/keys/:id', (req, res) => {
+  db.prepare('DELETE FROM api_keys WHERE id = ?').run(req.params.id);
+  res.json({ message: 'Deleted' });
+});
+
+// ============================================================
+// SETTINGS CONFIG API
+// ============================================================
+const DEFAULT_SETTINGS = {
+  screenshotInterval: '2 min',
+  refreshRate: '3s (Standard)',
+  idleThreshold: '15',
+  suspiciousAlerts: 'true',
+  dataRetention: '30',
+};
+
+app.get('/api/settings/config', (req, res) => {
+  const rows = db.prepare('SELECT key, value FROM app_settings').all();
+  const config = { ...DEFAULT_SETTINGS };
+  rows.forEach(r => { config[r.key] = r.value; });
+  res.json(config);
+});
+
+app.post('/api/settings/config', (req, res) => {
+  const allowed = ['screenshotInterval','refreshRate','idleThreshold','suspiciousAlerts','dataRetention'];
+  const upsert = db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`);
+  const save = db.transaction((data) => {
+    for (const [k, v] of Object.entries(data)) {
+      if (allowed.includes(k)) upsert.run(k, String(v));
+    }
+  });
+  save(req.body);
+  res.json({ success: true, saved: Object.keys(req.body).filter(k => allowed.includes(k)) });
+});
+
+
+// ============================================================
+// MULTI-PROVIDER AI ENGINE
+// ============================================================
+const PROVIDER_DEFAULTS = {
+  gemini: 'gemini-1.5-flash', openai: 'gpt-4o',
+  anthropic: 'claude-3-haiku-20240307', groq: 'meta-llama/llama-4-scout-17b-16e-instruct',
+  mistral: 'pixtral-12b-2409', custom: 'gpt-4o',
+};
+
+const OAI_ENDPOINTS = {
+  openai: 'https://api.openai.com/v1/chat/completions',
+  groq:   'https://api.groq.com/openai/v1/chat/completions',
+  mistral:'https://api.mistral.ai/v1/chat/completions',
+  custom: 'https://api.openai.com/v1/chat/completions',
+};
+
+async function callVisionAI(provider, apiKey, model, base64, mimeType, prompt) {
+  const m = model || PROVIDER_DEFAULTS[provider] || 'gpt-4o';
+  if (provider === 'gemini') {
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent?key=' + apiKey;
+    const r = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: base64 } }] }], generationConfig: { temperature: 0.2, maxOutputTokens: 300 } }) });
+    const d = await r.json(); if (d.error) throw new Error(d.error.message);
+    return d.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  }
+  if (provider === 'anthropic') {
+    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST',
+      headers: {'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01'},
+      body: JSON.stringify({ model: m, max_tokens: 300, messages: [{ role: 'user', content: [
+        { type: 'image', source: { type: 'base64', media_type: mimeType, data: base64 } },
+        { type: 'text', text: prompt }
+      ]}] }) });
+    const d = await r.json(); if (d.error) throw new Error(JSON.stringify(d.error));
+    return d.content?.[0]?.text || '';
+  }
+  const url = OAI_ENDPOINTS[provider] || OAI_ENDPOINTS.openai;
+  const r = await fetch(url, { method: 'POST',
+    headers: {'Content-Type':'application/json','Authorization':'Bearer '+apiKey},
+    body: JSON.stringify({ model: m, messages: [{ role: 'user', content: [
+      { type: 'text', text: prompt },
+      { type: 'image_url', image_url: { url: 'data:'+mimeType+';base64,'+base64 } }
+    ]}], max_tokens: 300 }) });
+  const d = await r.json(); if (d.error) throw new Error(d.error.message || JSON.stringify(d.error));
+  return d.choices?.[0]?.message?.content || '';
+}
+
+async function callTextAI(provider, apiKey, model, prompt) {
+  const m = model || PROVIDER_DEFAULTS[provider] || 'gpt-4o';
+  if (provider === 'gemini') {
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent?key=' + apiKey;
+    const r = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.3, maxOutputTokens: 300 } }) });
+    const d = await r.json(); return d.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  }
+  if (provider === 'anthropic') {
+    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST',
+      headers: {'Content-Type':'application/json','x-api-key':apiKey,'anthropic-version':'2023-06-01'},
+      body: JSON.stringify({ model: m, max_tokens: 300, messages: [{ role: 'user', content: prompt }] }) });
+    const d = await r.json(); return d.content?.[0]?.text || '';
+  }
+  const url = OAI_ENDPOINTS[provider] || OAI_ENDPOINTS.openai;
+  const r = await fetch(url, { method: 'POST',
+    headers: {'Content-Type':'application/json','Authorization':'Bearer '+apiKey},
+    body: JSON.stringify({ model: m, messages: [{ role: 'user', content: prompt }], max_tokens: 300 }) });
+  const d = await r.json(); return d.choices?.[0]?.message?.content || '';
+}
+
+// ============================================================
+// AI REPORT ANALYSIS
+// ============================================================
+app.post('/api/reports/ai-analyze', async (req, res) => {
+  const { deviceId, date, timeFrom, timeTo, keyId } = req.body;
+  if (!deviceId || !date) return res.status(400).json({ error: 'deviceId and date required' });
+
+  const keyRow = keyId
+    ? db.prepare('SELECT * FROM api_keys WHERE id = ?').get(keyId)
+    : db.prepare('SELECT * FROM api_keys WHERE is_active = 1 ORDER BY created_at DESC LIMIT 1').get();
+  if (!keyRow) return res.status(400).json({ error: 'No active API key found. Add one in Settings > API Key Manager.' });
+
+  const { provider, key_value: apiKey } = keyRow;
+  const PROMPT = 'You are an employee activity monitor AI. Analyze this screenshot. Format as JSON: {"activity":"...","application":"...","status":"WORKING|IDLE|SUSPICIOUS","insight":"...","productive":true|false}';
+
+  let allShots = db.prepare('SELECT * FROM screenshots WHERE device_id = ? AND DATE(timestamp) = ? ORDER BY timestamp ASC').all(deviceId, date);
+  if (timeFrom && timeTo) {
+    allShots = allShots.filter(s => {
+      const t = new Date(s.timestamp);
+      const tStr = String(t.getHours()).padStart(2,'0') + ':' + String(t.getMinutes()).padStart(2,'0');
+      return tStr >= timeFrom && tStr <= timeTo;
+    });
+  }
+  if (allShots.length === 0) return res.json({ analyses: [], aiSummary: 'No screenshots found.', total: 0, provider });
+
+  const toAnalyze = allShots.length > 20
+    ? allShots.filter((_, i) => i % Math.ceil(allShots.length / 20) === 0).slice(0, 20)
+    : allShots;
+
+  const analyses = [];
+  for (const ss of toAnalyze) {
+    try {
+      const imgPath = path.join(SCREENSHOTS_DIR, ss.filename);
+      if (!fs.existsSync(imgPath)) continue;
+      const base64 = fs.readFileSync(imgPath).toString('base64');
+      const mimeType = ss.filename.endsWith('.png') ? 'image/png' : 'image/jpeg';
+      const text = await callVisionAI(provider, apiKey, null, base64, mimeType, PROMPT);
+      const jsonMatch = text.match(/{[sS]*}/);
+      const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { activity: text, application: ss.app_name || 'Unknown', status: 'WORKING', insight: text, productive: true };
+      analyses.push({ ...ss, ai: parsed });
+    } catch (e) { analyses.push({ ...ss, aiError: e.message }); }
+  }
+
+  const working = analyses.filter(a => a.ai?.status === 'WORKING').length;
+  const idle = analyses.filter(a => a.ai?.status === 'IDLE').length;
+  const suspicious = analyses.filter(a => a.ai?.status === 'SUSPICIOUS').length;
+  const productivityPct = analyses.length > 0 ? Math.round(working / analyses.length * 100) : 0;
+  const appMap = {};
+  analyses.forEach(a => { const app = a.ai?.application || a.app_name || 'Unknown'; appMap[app] = (appMap[app] || 0) + 1; });
+  const topApps = Object.entries(appMap).sort((a,b) => b[1]-a[1]).slice(0,5).map(([app,count]) => ({ app, count }));
+
+  let aiSummary = '';
+  try {
+    const sp = 'Employee monitoring summary: analyzed=' + analyses.length + ' working=' + working + ' idle=' + idle + ' suspicious=' + suspicious + ' productivity=' + productivityPct + '% top_apps=' + topApps.map(a=>a.app).join(',') + ' date=' + date + ' time=' + (timeFrom||'00:00') + '-' + (timeTo||'23:59') + '. Write 3-4 sentences professional HR report summary.';
+    aiSummary = await callTextAI(provider, apiKey, null, sp);
+  } catch(e) { aiSummary = ''; }
+
+  res.json({ total: allShots.length, analyzed: analyses.length, working, idle, suspicious, productivityPct, topApps, aiSummary, analyses, provider, modelUsed: PROVIDER_DEFAULTS[provider] });
+});
+
+// ============================================================
+// PROJECT REPORT — MULTI-PERSON AI ANALYSIS
+// ============================================================
+app.post('/api/reports/project-analyze', async (req, res) => {
+  const { deviceIds, date, timeFrom, timeTo, keyId } = req.body;
+  if (!deviceIds || !Array.isArray(deviceIds) || deviceIds.length === 0 || !date)
+    return res.status(400).json({ error: 'deviceIds (array) and date required' });
+
+  const keyRow = keyId
+    ? db.prepare('SELECT * FROM api_keys WHERE id = ?').get(keyId)
+    : db.prepare('SELECT * FROM api_keys WHERE is_active = 1 ORDER BY created_at DESC LIMIT 1').get();
+  if (!keyRow) return res.status(400).json({ error: 'No active API key found. Add one in Settings > API Key Manager.' });
+
+  const { provider, key_value: apiKey } = keyRow;
+
+  const PROJ_PROMPT = 'You are analyzing an employee screenshot for project monitoring. Respond with JSON only: {"activity":"what they are doing in 1 sentence","application":"app or website name","project":"project or task name if identifiable, else Unknown","status":"WORKING|IDLE|SUSPICIOUS","productive":true|false,"insight":"1 brief sentence"}';
+
+  const personResults = [];
+
+  for (const deviceId of deviceIds) {
+    const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(deviceId);
+    let shots = db.prepare('SELECT * FROM screenshots WHERE device_id = ? AND DATE(timestamp) = ? ORDER BY timestamp ASC').all(deviceId, date);
+
+    if (timeFrom && timeTo) {
+      shots = shots.filter(s => {
+        const t = new Date(s.timestamp);
+        const tStr = String(t.getHours()).padStart(2,'0') + ':' + String(t.getMinutes()).padStart(2,'0');
+        return tStr >= timeFrom && tStr <= timeTo;
+      });
+    }
+
+    // Sample up to 8 screenshots per person
+    const toAnalyze = shots.length > 8
+      ? shots.filter((_, i) => i % Math.ceil(shots.length / 8) === 0).slice(0, 8)
+      : shots;
+
+    const analyses = [];
+    for (const ss of toAnalyze) {
+      try {
+        const imgPath = path.join(SCREENSHOTS_DIR, ss.filename);
+        if (!fs.existsSync(imgPath)) continue;
+        const base64 = fs.readFileSync(imgPath).toString('base64');
+        const mimeType = ss.filename.endsWith('.png') ? 'image/png' : 'image/jpeg';
+        const text = await callVisionAI(provider, apiKey, null, base64, mimeType, PROJ_PROMPT);
+        const jsonMatch = text.match(/\{[\s\S]*\}/);
+        const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : { activity: text, application: ss.app_name || 'Unknown', project: 'Unknown', status: 'WORKING', productive: true, insight: text };
+        analyses.push({ ...ss, ai: parsed });
+      } catch (e) {
+        analyses.push({ ...ss, aiError: e.message });
+      }
+    }
+
+    const working    = analyses.filter(a => a.ai?.status === 'WORKING').length;
+    const idle       = analyses.filter(a => a.ai?.status === 'IDLE').length;
+    const suspicious = analyses.filter(a => a.ai?.status === 'SUSPICIOUS').length;
+    const productivityPct = analyses.length > 0 ? Math.round(working / analyses.length * 100) : 0;
+
+    // Estimate time (each screenshot ≈ 2 min interval)
+    const totalMinutes = shots.length * 2;
+    const workingMinutes = Math.round(totalMinutes * (working / Math.max(analyses.length, 1)));
+    const idleMinutes    = Math.round(totalMinutes * (idle    / Math.max(analyses.length, 1)));
+
+    // Top apps
+    const appMap = {};
+    analyses.forEach(a => { const app = a.ai?.application || a.app_name || 'Unknown'; appMap[app] = (appMap[app] || 0) + 1; });
+    const topApps = Object.entries(appMap).sort((a,b) => b[1]-a[1]).slice(0,4).map(([app,count]) => ({ app, count }));
+
+    // Detected projects
+    const projectMap = {};
+    analyses.forEach(a => { if (a.ai?.project && a.ai.project !== 'Unknown') projectMap[a.ai.project] = (projectMap[a.ai.project] || 0) + 1; });
+    const detectedProjects = Object.keys(projectMap);
+
+    // Key activities
+    const keyActivities = [...new Set(analyses.filter(a => a.ai?.activity).map(a => a.ai.activity))].slice(0, 4);
+
+    personResults.push({
+      deviceId,
+      name: device?.employee_name || device?.hostname || deviceId,
+      department: device?.department || 'General',
+      totalShots: shots.length,
+      analyzed: analyses.length,
+      working, idle, suspicious,
+      productivityPct,
+      workingMinutes,
+      idleMinutes,
+      topApps,
+      detectedProjects,
+      keyActivities,
+      analyses,   // full list for drill-down
+    });
+  }
+
+  // Cross-team AI summary
+  let teamSummary = '';
+  let detectedProjects = [];
+  try {
+    const allProjects = new Set();
+    personResults.forEach(p => p.detectedProjects.forEach(proj => allProjects.add(proj)));
+    detectedProjects = [...allProjects];
+
+    const teamData = personResults.map(p =>
+      `${p.name} (${p.department}): ${p.working} working / ${p.idle} idle / ${p.suspicious} suspicious screenshots, ${p.productivityPct}% productive. Top apps: ${p.topApps.map(a=>a.app).join(', ')}. Detected projects: ${p.detectedProjects.join(', ') || 'Unknown'}. Key activities: ${p.keyActivities.slice(0,2).join('; ')}`
+    ).join('\n');
+
+    const summaryPrompt = `You are an HR analytics AI. Analyze this team's work session on ${date} (${timeFrom||'00:00'} to ${timeTo||'23:59'}):\n\n${teamData}\n\nWrite a comprehensive 4-5 sentence project report covering: (1) what project(s) this team is working on, (2) each person's contribution and productivity, (3) who is leading the work, (4) any concerns or idle time, (5) overall project health score and recommendation. Be specific, professional, and actionable.`;
+
+    teamSummary = await callTextAI(provider, apiKey, null, summaryPrompt);
+  } catch(e) { teamSummary = ''; }
+
+  const sorted = [...personResults].sort((a, b) => b.productivityPct - a.productivityPct);
+
+  res.json({
+    date, timeFrom, timeTo, provider,
+    persons: personResults,
+    sortedByProductivity: sorted.map(p => ({ name: p.name, productivityPct: p.productivityPct, workingMinutes: p.workingMinutes })),
+    detectedProjects,
+    teamSummary,
+    totalAnalyzed: personResults.reduce((a, p) => a + p.analyzed, 0),
+  });
+});
+
+
 app.get('/api/employees', (req, res) => {
   res.json(db.prepare('SELECT * FROM employees ORDER BY name').all());
 });
@@ -347,18 +672,28 @@ app.post('/api/devices/:id/heartbeat', (req, res) => {
 // ============================================================
 app.post('/api/activity', (req, res) => {
   const { deviceId, events } = req.body;
+  // Look up device's employee_id from DB (handles MAC/unknown devices)
+  const deviceRow = db.prepare('SELECT employee_id FROM devices WHERE id = ?').get(deviceId);
+  const deviceEmployeeId = deviceRow ? deviceRow.employee_id : null;
+
   const insert = db.prepare('INSERT INTO activity_logs (id, device_id, employee_id, app_name, window_title, url, category, duration, timestamp, end_time, icon) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const items = events || [req.body];
-  const transaction = db.transaction((logs) => {
-    logs.forEach(event => {
-      const id = uuidv4();
-      insert.run(id, deviceId || event.deviceId, event.employeeId || null, event.appName, event.windowTitle, event.url || null, event.category || 'neutral', event.duration || 0, event.timestamp || new Date().toISOString(), event.endTime || null, event.icon || '📱');
+  try {
+    const transaction = db.transaction((logs) => {
+      logs.forEach(event => {
+        const id = uuidv4();
+        const empId = event.employeeId || deviceEmployeeId || null;
+        insert.run(id, deviceId || event.deviceId, empId, event.appName, event.windowTitle, event.url || null, event.category || 'neutral', event.duration || 0, event.timestamp || new Date().toISOString(), event.endTime || null, event.icon || '📱');
+      });
     });
-  });
-  transaction(items);
-  const lastEvent = items[items.length - 1];
-  io.emit('activity:new', { deviceId, count: items.length, latest: { appName: lastEvent.appName, windowTitle: lastEvent.windowTitle, category: lastEvent.category, duration: lastEvent.duration, timestamp: lastEvent.timestamp } });
-  res.status(201).json({ saved: items.length });
+    transaction(items);
+    const lastEvent = items[items.length - 1];
+    io.emit('activity:new', { deviceId, count: items.length, latest: { appName: lastEvent.appName, windowTitle: lastEvent.windowTitle, category: lastEvent.category, duration: lastEvent.duration, timestamp: lastEvent.timestamp } });
+    res.status(201).json({ saved: items.length });
+  } catch (err) {
+    console.error('Activity insert error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.get('/api/activity/:deviceId', (req, res) => {
@@ -395,6 +730,211 @@ app.get('/api/screenshots/:deviceId', (req, res) => {
   const shots = db.prepare('SELECT * FROM screenshots WHERE device_id = ? AND date(timestamp) = ? ORDER BY timestamp ASC').all(req.params.deviceId, date);
   res.json(shots);
 });
+
+// Serve screenshot file by filename
+app.get('/api/screenshots/file/:filename', (req, res) => {
+  const fp = path.join(SCREENSHOTS_DIR, req.params.filename);
+  if (!fs.existsSync(fp)) return res.status(404).send('Not found');
+  res.sendFile(fp);
+});
+
+// ── Agent JSON screenshot upload (used by Python agent) ──────
+app.post('/api/agent/screenshot', (req, res) => {
+  try {
+    const { deviceId, password, screenshot, appName, windowTitle, timestamp, hostname, os: osName } = req.body;
+    if (!deviceId || !screenshot) return res.status(400).json({ error: 'deviceId and screenshot required' });
+
+    // Save base64 screenshot to file
+    const filename = `${Date.now()}-${uuidv4().slice(0,8)}.jpg`;
+    const filepath = path.join(SCREENSHOTS_DIR, filename);
+    const buf = Buffer.from(screenshot, 'base64');
+    fs.writeFileSync(filepath, buf);
+
+    // Find/update device
+    const device = db.prepare('SELECT id, employee_id FROM devices WHERE id = ?').get(deviceId);
+    if (!device) return res.status(404).json({ error: 'Device not registered' });
+
+    // Insert screenshot record
+    const id = uuidv4();
+    db.prepare('INSERT INTO screenshots (id, device_id, employee_id, filename, app_name, window_title, timestamp, file_size) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, deviceId, device.employee_id, filename, appName || '', windowTitle || '', timestamp || new Date().toISOString(), buf.length);
+
+    // Update device last_seen & status
+    db.prepare('UPDATE devices SET status = ?, last_seen = ? WHERE id = ?')
+      .run('online', new Date().toISOString(), deviceId);
+
+    io.emit('screenshot:new', { deviceId, id, filename, appName: appName || '', windowTitle: windowTitle || '', timestamp: timestamp || new Date().toISOString() });
+    res.json({ ok: true, id, filename });
+  } catch (err) {
+    console.error('Agent screenshot error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Serve agent.py for download ───────────────────────────────
+app.get('/api/agent/agent.py', (req, res) => {
+  const fp = path.resolve(__dirname, 'agent', 'agent.py');
+  if (!fs.existsSync(fp)) return res.status(404).send('Agent not found');
+  res.setHeader('Content-Disposition', 'attachment; filename="agent.py"');
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.send(fs.readFileSync(fp, 'utf-8'));
+});
+
+// ── Generate & serve Windows installer .bat ───────────────────
+app.get('/api/agent/download/windows', (req, res) => {
+  const serverUrl = `${req.protocol}://${req.get('host')}`;
+
+  // Embed full PowerShell GUI installer inside the .bat
+  const bat = `@echo off
+setlocal EnableDelayedExpansion
+:: ============================================================
+::  Sentinel Admin — Staff Agent Installer
+::  Double-click to install. Run as Administrator for best results.
+:: ============================================================
+set "SENTINEL_URL=${serverUrl}"
+set "AGENT_DIR=%APPDATA%\\SentinelAgent"
+
+:: Request admin elevation if not already
+net session >nul 2>&1
+if %errorLevel% neq 0 (
+    powershell -Command "Start-Process '%~f0' -Verb RunAs" >nul 2>&1
+    exit /b
+)
+
+:: Launch PowerShell GUI installer
+powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -Command ^
+"Add-Type -AssemblyName System.Windows.Forms; ^
+Add-Type -AssemblyName System.Drawing; ^
+$url = '${serverUrl}'; ^
+$form = New-Object System.Windows.Forms.Form; ^
+$form.Text = 'Sentinel Admin — Agent Setup'; ^
+$form.Size = New-Object System.Drawing.Size(480, 540); ^
+$form.StartPosition = 'CenterScreen'; ^
+$form.BackColor = [System.Drawing.Color]::FromArgb(15,23,42); ^
+$form.ForeColor = [System.Drawing.Color]::White; ^
+$form.FormBorderStyle = 'FixedDialog'; ^
+$form.MaximizeBox = $false; ^
+$font = New-Object System.Drawing.Font('Segoe UI', 10); ^
+$fontBold = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold); ^
+$fontTitle = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold); ^
+$title = New-Object System.Windows.Forms.Label; ^
+$title.Text = 'SENTINEL ADMIN'; ^
+$title.Font = $fontTitle; ^
+$title.ForeColor = [System.Drawing.Color]::FromArgb(0,209,255); ^
+$title.Location = New-Object System.Drawing.Point(20,20); ^
+$title.AutoSize = $true; ^
+$form.Controls.Add($title); ^
+$sub = New-Object System.Windows.Forms.Label; ^
+$sub.Text = 'Staff Monitoring Agent — Setup Wizard'; ^
+$sub.Font = $font; ^
+$sub.ForeColor = [System.Drawing.Color]::FromArgb(100,120,140); ^
+$sub.Location = New-Object System.Drawing.Point(20,50); ^
+$sub.AutoSize = $true; ^
+$form.Controls.Add($sub); ^
+$sep = New-Object System.Windows.Forms.Label; ^
+$sep.BackColor = [System.Drawing.Color]::FromArgb(30,50,70); ^
+$sep.Location = New-Object System.Drawing.Point(0,80); ^
+$sep.Size = New-Object System.Drawing.Size(480,1); ^
+$form.Controls.Add($sep); ^
+function MakeLabel([string]$$t, [int]$$y) { ^
+  $$l = New-Object System.Windows.Forms.Label; ^
+  $$l.Text = $$t; $$l.Font = $font; ^
+  $$l.ForeColor = [System.Drawing.Color]::FromArgb(160,180,200); ^
+  $$l.Location = New-Object System.Drawing.Point(20, $$y); ^
+  $$l.AutoSize = $$true; $form.Controls.Add($$l) } ^
+function MakeInput([string]$$val, [int]$$y, [bool]$$ro=$$false) { ^
+  $$tb = New-Object System.Windows.Forms.TextBox; ^
+  $$tb.Text = $$val; $$tb.ReadOnly = $$ro; ^
+  $$tb.Font = $font; ^
+  $$tb.BackColor = [System.Drawing.Color]::FromArgb(20,35,55); ^
+  $$tb.ForeColor = if ($$ro) { [System.Drawing.Color]::FromArgb(100,120,140) } else { [System.Drawing.Color]::White }; ^
+  $$tb.BorderStyle = 'FixedSingle'; ^
+  $$tb.Location = New-Object System.Drawing.Point(20, $$y); ^
+  $$tb.Size = New-Object System.Drawing.Size(430, 30); ^
+  $form.Controls.Add($$tb); return $$tb } ^
+MakeLabel 'EMPLOYEE NAME *' 100; ^
+$$tbName = MakeInput '' 125; ^
+MakeLabel 'DEPARTMENT' 170; ^
+$$tbDept = MakeInput 'General' 195; ^
+MakeLabel 'SERVER URL (pre-configured)' 240; ^
+$$tbUrl = MakeInput $$url 265 $$true; ^
+$$status = New-Object System.Windows.Forms.Label; ^
+$$status.Font = $font; ^
+$$status.ForeColor = [System.Drawing.Color]::FromArgb(100,120,140); ^
+$$status.Location = New-Object System.Drawing.Point(20,310); ^
+$$status.Size = New-Object System.Drawing.Size(430,50); ^
+$$status.Text = 'Fill in your name and click Install.'; ^
+$form.Controls.Add($$status); ^
+$$prog = New-Object System.Windows.Forms.ProgressBar; ^
+$$prog.Location = New-Object System.Drawing.Point(20,365); ^
+$$prog.Size = New-Object System.Drawing.Size(430,18); ^
+$$prog.Style = 'Continuous'; ^
+$form.Controls.Add($$prog); ^
+$$btn = New-Object System.Windows.Forms.Button; ^
+$$btn.Text = 'Install & Start Monitoring'; ^
+$$btn.Font = $fontBold; ^
+$$btn.BackColor = [System.Drawing.Color]::FromArgb(0,180,220); ^
+$$btn.ForeColor = [System.Drawing.Color]::Black; ^
+$$btn.FlatStyle = 'Flat'; ^
+$$btn.Location = New-Object System.Drawing.Point(20,400); ^
+$$btn.Size = New-Object System.Drawing.Size(430,45); ^
+$form.Controls.Add($$btn); ^
+$$btn.Add_Click({ ^
+  if ($$tbName.Text.Trim() -eq '') { $$status.ForeColor = [System.Drawing.Color]::Red; $$status.Text = 'Please enter your name.'; return } ^
+  $$btn.Enabled = $$false; ^
+  $$employeeName = $$tbName.Text.Trim(); ^
+  $$dept = $$tbDept.Text.Trim(); ^
+  $$serverUrl = $$tbUrl.Text.Trim(); ^
+  $$agentDir = \$Env:APPDATA + '\\\\SentinelAgent'; ^
+  New-Item -ItemType Directory -Force -Path $$agentDir | Out-Null; ^
+  $$status.ForeColor = [System.Drawing.Color]::FromArgb(0,180,220); ^
+  $$status.Text = 'Step 1/5: Checking Python...'; $$prog.Value = 10; ^
+  $$form.Refresh(); ^
+  $$py = Get-Command python -ErrorAction SilentlyContinue; ^
+  if (-not $$py) { $$py = Get-Command py -ErrorAction SilentlyContinue } ^
+  if (-not $$py) { ^
+    $$status.Text = 'Step 1/5: Installing Python... (this may take 2 min)'; ^
+    $$form.Refresh(); ^
+    Start-Process 'winget' -ArgumentList 'install Python.Python.3.11 --silent --accept-package-agreements' -Wait -NoNewWindow; ^
+    $$env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User'); ^
+  } ^
+  $$prog.Value = 30; ^
+  $$status.Text = 'Step 2/5: Installing required packages...'; $$form.Refresh(); ^
+  Start-Process 'python' -ArgumentList '-m pip install requests pillow psutil --quiet' -Wait -NoNewWindow; ^
+  $$prog.Value = 50; ^
+  $$status.Text = 'Step 3/5: Downloading agent...'; $$form.Refresh(); ^
+  Invoke-WebRequest -Uri ($$serverUrl + '/api/agent/agent.py') -OutFile ($$agentDir + '\\\\agent.py'); ^
+  $$prog.Value = 65; ^
+  $$status.Text = 'Step 4/5: Registering device...'; $$form.Refresh(); ^
+  $$hostname = [System.Net.Dns]::GetHostName(); ^
+  $$os = [System.Environment]::OSVersion.VersionString; ^
+  $$regBody = @{ hostname=$$hostname; os=$$os; employeeName=$$employeeName; department=$$dept; agentVersion='2.1.0-win' } | ConvertTo-Json; ^
+  $$resp = Invoke-RestMethod -Uri ($$serverUrl + '/api/devices/register') -Method POST -Body $$regBody -ContentType 'application/json'; ^
+  $$deviceId = $$resp.deviceId; ^
+  $$prog.Value = 80; ^
+  $$status.Text = 'Step 5/5: Creating config & autostart...'; $$form.Refresh(); ^
+  $$config = @{ serverUrl=$$serverUrl; deviceId=$$deviceId; agentPassword=''; employeeName=$$employeeName; department=$$dept; interval=120 } | ConvertTo-Json; ^
+  Set-Content -Path ($$agentDir + '\\\\config.json') -Value $$config -Encoding UTF8; ^
+  $$startBat = $$agentDir + '\\\\start.bat'; ^
+  Set-Content -Path $$startBat -Value ('@echo off\npythonw \"' + $$agentDir + '\\\\agent.py\"') -Encoding ASCII; ^
+  $$startupFolder = [System.Environment]::GetFolderPath('Startup'); ^
+  Copy-Item $$startBat ($$startupFolder + '\\\\SentinelAgent.bat') -Force; ^
+  Start-Process 'pythonw' -ArgumentList ('\"' + $$agentDir + '\\\\agent.py\"') -WindowStyle Hidden; ^
+  $$prog.Value = 100; ^
+  $$status.ForeColor = [System.Drawing.Color]::FromArgb(0,210,100); ^
+  $$status.Text = \\"Setup complete! Monitoring has started. \u2713\\"; ^
+  $$btn.Text = 'Done! Close this window'; ^
+  $$btn.Enabled = $$true; ^
+  $$btn.Add_Click({ $$form.Close() }); ^
+}); ^
+[void]$$form.ShowDialog()"
+`;
+
+  res.setHeader('Content-Disposition', 'attachment; filename="SentinelAgent_Setup.bat"');
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.send(bat);
+});
+
 
 // ============================================================
 // REPORTS
@@ -493,17 +1033,19 @@ io.on('connection', (socket) => {
 // SERVE FRONTEND (production) — must be LAST
 // ============================================================
 const distPath = path.join(__dirname, '..', 'dist');
-const indexHtml = path.join(distPath, 'index.html');
+const indexHtml = path.resolve(__dirname, '..', 'dist', 'index.html');
 if (fs.existsSync(distPath)) {
   app.use(express.static(distPath));
-  // SPA catch-all — serve index.html for any non-API route
-  app.use('/live', (req, res) => res.sendFile(indexHtml));
-  app.use('/dashboard', (req, res) => res.sendFile(indexHtml));
-  app.use('/employees', (req, res) => res.sendFile(indexHtml));
-  app.use('/devices', (req, res) => res.sendFile(indexHtml));
-  app.use('/screenshots', (req, res) => res.sendFile(indexHtml));
-  app.use('/reports', (req, res) => res.sendFile(indexHtml));
-  app.use('/settings', (req, res) => res.sendFile(indexHtml));
+  // SPA catch-all: serve index.html for every non-API route (Express 5 compatible)
+  app.use((req, res, next) => {
+    // Only handle navigation requests (not API calls already handled above)
+    if (req.path.startsWith('/api/') || req.path.startsWith('/socket.io/')) return next();
+    if (fs.existsSync(indexHtml)) {
+      res.sendFile(indexHtml);
+    } else {
+      next();
+    }
+  });
 }
 
 // ============================================================
@@ -513,7 +1055,7 @@ const PORT = process.env.PORT || 3001;
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`\n🚀 EmpMonitor Server running at http://0.0.0.0:${PORT}`);
   console.log(`📊 Dashboard: http://localhost:${PORT}`);
-  console.log(`🔑 Login: admin@company.com / admin123`);
+  console.log(`🔑 Login: ${process.env.ADMIN_EMAIL || 'admin@company.com'} / [see .env file]`);
   console.log(`💾 Database: ${DB_PATH}`);
   console.log(`📸 Screenshots: ${SCREENSHOTS_DIR}\n`);
 });

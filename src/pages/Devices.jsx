@@ -51,16 +51,62 @@ export default function Devices({ apiBase }) {
       <div className="topbar">
         <div className="topbar-left"><div><h2>🖥️ Devices</h2><p>Manage employee devices — Add, remove, monitor</p></div></div>
         <div className="topbar-right">
+          <a
+            href={`${apiBase}/api/agent/download/windows`}
+            className="btn btn-secondary"
+            style={{ display:'flex', alignItems:'center', gap:6, textDecoration:'none' }}
+            title="Download staff PC installer"
+          >
+            ⬇ Download Agent
+          </a>
           <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>➕ Add Employee</button>
         </div>
       </div>
       <div className="page-content">
+
+        {/* Agent Installation Banner */}
+        <div style={{
+          background: 'linear-gradient(135deg, rgba(0,209,255,0.06), rgba(168,85,247,0.04))',
+          border: '1px solid rgba(0,209,255,0.2)', borderRadius: 14,
+          padding: '18px 24px', marginBottom: 24,
+          display: 'flex', alignItems: 'center', gap: 20, flexWrap: 'wrap'
+        }}>
+          <div style={{ fontSize: 32, flexShrink: 0 }}>🖥️</div>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-primary)', marginBottom: 6 }}>
+              How to install on a staff Windows PC
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              {['1. Click Download Agent →', '2. Copy file to staff PC', '3. Double-click the .bat file', '4. Enter employee name → Install', '5. Done! Appears here automatically'].map((s, i) => (
+                <span key={i} style={{
+                  fontSize: 11, fontWeight: 600, padding: '4px 10px',
+                  background: 'var(--bg-elevated)', border: '1px solid var(--border)',
+                  borderRadius: 6, color: i === 0 ? 'var(--accent)' : 'var(--text-secondary)'
+                }}>{s}</span>
+              ))}
+            </div>
+          </div>
+          <a
+            href={`${apiBase}/api/agent/download/windows`}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 8,
+              background: 'var(--accent)', color: '#000',
+              padding: '11px 22px', borderRadius: 10,
+              fontWeight: 700, fontSize: 14, textDecoration: 'none',
+              boxShadow: '0 4px 20px rgba(0,209,255,0.3)', flexShrink: 0,
+              transition: 'all 0.2s'
+            }}
+          >
+            ⬇ Download Agent Installer
+          </a>
+        </div>
+
         {/* Filters */}
-        <div className="flex-between mb-20">
-          <div className="flex gap-12">
+        <div style={{ display:'flex', flexWrap:'wrap', gap:12, justifyContent:'space-between', marginBottom:20 }}>
+          <div style={{ display:'flex', flexWrap:'wrap', gap:12 }}>
             <div className="input-group">
               <span className="input-icon">🔍</span>
-              <input placeholder="Search devices..." value={search} onChange={e => setSearch(e.target.value)} style={{ width: 280 }} />
+              <input placeholder="Search devices..." value={search} onChange={e => setSearch(e.target.value)} style={{ width: 220 }} />
             </div>
             <select className="select" value={filter} onChange={e => setFilter(e.target.value)}>
               <option value="all">All Status</option>
@@ -69,7 +115,7 @@ export default function Devices({ apiBase }) {
               <option value="offline">Offline</option>
             </select>
           </div>
-          <div className="flex gap-8">
+          <div style={{ display:'flex', gap:8, flexWrap:'wrap' }}>
             <span className="status-badge online">{devices.filter(d => d.status === 'online').length} Online</span>
             <span className="status-badge idle">{devices.filter(d => d.status === 'idle').length} Idle</span>
             <span className="status-badge offline">{devices.filter(d => d.status === 'offline').length} Offline</span>
@@ -94,6 +140,7 @@ export default function Devices({ apiBase }) {
         {/* Devices Table */}
         <div className="card">
           <div className="card-body" style={{ padding: 0 }}>
+            <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
@@ -141,6 +188,7 @@ export default function Devices({ apiBase }) {
                 ))}
               </tbody>
             </table>
+            </div>
           </div>
         </div>
       </div>

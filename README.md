@@ -73,7 +73,7 @@ npm run dev
 ### 3. Login
 ```
 Email: admin@company.com
-Password: admin123
+Password: [set in .env file]
 ```
 
 ## 🖥️ Building the Windows Agent
