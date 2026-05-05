@@ -917,6 +917,12 @@ export default function Reports({ apiBase }) {
         )}
           </div>
         )}
+
+        {/* ══════════════════════════════════════════════════════
+            WEEKLY STAFF DRILLDOWN — Always visible at the bottom
+           ══════════════════════════════════════════════════════ */}
+        <WeeklyDrilldown apiBase={apiBase} />
+
       </div>
 
       {/* Fullscreen Lightbox */}
@@ -1132,3 +1138,318 @@ export default function Reports({ apiBase }) {
     </>
   );
 }
+
+// ──────────────────────────────────────────────────────────────
+// WEEKLY STAFF DRILLDOWN COMPONENT
+// ──────────────────────────────────────────────────────────────
+const clsfy = (a='',t='') => { a=a.toLowerCase();t=t.toLowerCase(); if(!a||a==='idle') return 'idle'; if(['youtube','facebook','instagram','twitter','netflix','tiktok','whatsapp'].some(x=>a.includes(x)||t.includes(x))) return 'suspicious'; return 'working'; };
+const sc = s => s>=70?'#00E676':s>=50?'#FFA726':'#FF5252';
+const fd = d => new Date(d).toLocaleDateString('en-IN',{month:'short',day:'numeric'});
+
+function WeeklyDrilldown({ apiBase }) {
+  const today = new Date().toISOString().split('T')[0];
+  const weekAgo = new Date(Date.now()-7*86400000).toISOString().split('T')[0];
+
+  const [summary, setSummary] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [detailDate, setDetailDate] = useState('');
+  const [availDates, setAvailDates] = useState([]);
+  const [loading, setLoading] = useState(false);
+
+  // Filter bar state
+  const [staffSearch, setStaffSearch] = useState('');
+  const [fromDate, setFromDate] = useState(weekAgo);
+  const [toDate, setToDate] = useState(today);
+  const [fromTime, setFromTime] = useState('00:00');
+  const [toTime, setToTime] = useState('23:59');
+
+  useEffect(() => {
+    fetch(`${apiBase}/api/reports/weekly-summary`).then(r=>r.json()).then(setSummary).catch(()=>{});
+  }, [apiBase]);
+
+  useEffect(() => {
+    if (!selected) { setDetail(null); return; }
+    setLoading(true);
+    fetch(`${apiBase}/api/screenshots/dates`).then(r=>r.json()).then(async dates => {
+      setAvailDates(dates);
+      const date = toDate || dates[0] || today;
+      setDetailDate(date);
+      await loadDetail(selected, date, fromTime, toTime);
+    }).catch(()=>setLoading(false));
+  }, [selected]);
+
+  const loadDetail = async (deviceId, date, tFrom, tTo) => {
+    setLoading(true);
+    try {
+      const ss = await fetch(`${apiBase}/api/screenshots/${deviceId}?date=${date}`).then(r=>r.json());
+      const [fH,fM] = tFrom.split(':').map(Number);
+      const [tH,tM] = tTo.split(':').map(Number);
+      const fromMin = fH*60+fM, toMin = tH*60+tM;
+      const filtered = ss.filter(s => {
+        const t = new Date(s.timestamp); const m = t.getHours()*60+t.getMinutes();
+        return m >= fromMin && m <= toMin;
+      });
+      const working=filtered.filter(s=>clsfy(s.app_name,s.window_title)==='working').length;
+      const idle=filtered.filter(s=>clsfy(s.app_name,s.window_title)==='idle').length;
+      const suspicious=filtered.filter(s=>clsfy(s.app_name,s.window_title)==='suspicious').length;
+      const appMap={};
+      filtered.forEach(s=>{const a=s.app_name||'Unknown';appMap[a]=(appMap[a]||0)+1;});
+      const topApps=Object.entries(appMap).sort((a,b)=>b[1]-a[1]).slice(0,6).map(([name,count])=>({name,count,pct:Math.round(count/Math.max(filtered.length,1)*100)}));
+      const hourly={};
+      filtered.forEach(s=>{const h=new Date(s.timestamp).getHours();const k=`${String(h).padStart(2,'0')}:00`;if(!hourly[k])hourly[k]={hour:k,working:0,idle:0,suspicious:0};hourly[k][clsfy(s.app_name,s.window_title)]++;});
+      setDetail({screenshots:filtered,working,idle,suspicious,total:filtered.length,pct:filtered.length>0?Math.round(working/filtered.length*100):0,topApps,hourly:Object.values(hourly).sort((a,b)=>a.hour.localeCompare(b.hour))});
+    } catch(e){setDetail({screenshots:[],working:0,idle:0,suspicious:0,total:0,pct:0,topApps:[],hourly:[]});}
+    setLoading(false);
+  };
+
+  // Filter summary list by staff name search
+  const filtered = summary.filter(p => {
+    const nameMatch = p.name.toLowerCase().includes(staffSearch.toLowerCase()) || p.department.toLowerCase().includes(staffSearch.toLowerCase());
+    return nameMatch;
+  });
+  const selP = summary.find(p=>p.deviceId===selected);
+
+  const handleApply = () => {
+    if (selected) loadDetail(selected, detailDate||toDate, fromTime, toTime);
+  };
+
+  const inputStyle = {background:'var(--bg)',border:'1px solid var(--border)',borderRadius:7,padding:'7px 10px',color:'var(--text-primary)',fontSize:12,width:'100%',boxSizing:'border-box'};
+  const labelStyle = {fontSize:10,fontWeight:700,color:'var(--text-muted)',textTransform:'uppercase',letterSpacing:'0.5px',display:'block',marginBottom:4};
+
+  return (
+    <div style={{marginTop:32,borderTop:'2px solid var(--border)',paddingTop:24}}>
+      {/* Header */}
+      <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:14}}>
+        <div>
+          <div style={{fontSize:18,fontWeight:800,color:'var(--text-primary)'}}>👥 Weekly Staff Drilldown</div>
+          <div style={{fontSize:13,color:'var(--text-muted)',marginTop:2}}>Filter by date, time & staff name — click any person to drill into their report</div>
+        </div>
+        {selected && <button onClick={()=>{setSelected(null);setDetail(null);}} style={{padding:'6px 14px',borderRadius:8,border:'1px solid var(--border)',background:'transparent',color:'var(--accent)',fontSize:13,cursor:'pointer'}}>← Back to All Staff</button>}
+      </div>
+
+      {/* ── FILTER BAR ── */}
+      <div style={{display:'flex',gap:12,alignItems:'flex-end',flexWrap:'wrap',background:'var(--card-bg)',border:'1px solid var(--border)',borderRadius:10,padding:'14px 16px',marginBottom:16}}>
+        <div style={{flex:'1 1 140px',minWidth:120}}>
+          <label style={labelStyle}>FROM DATE</label>
+          <input type="date" style={inputStyle} value={fromDate} onChange={e=>setFromDate(e.target.value)}/>
+        </div>
+        <div style={{flex:'1 1 140px',minWidth:120}}>
+          <label style={labelStyle}>TO DATE</label>
+          <input type="date" style={inputStyle} value={toDate} onChange={e=>setToDate(e.target.value)}/>
+        </div>
+        <div style={{flex:'1 1 110px',minWidth:100}}>
+          <label style={labelStyle}>FROM TIME</label>
+          <input type="time" style={inputStyle} value={fromTime} onChange={e=>setFromTime(e.target.value)}/>
+        </div>
+        <div style={{flex:'1 1 110px',minWidth:100}}>
+          <label style={labelStyle}>TO TIME</label>
+          <input type="time" style={inputStyle} value={toTime} onChange={e=>setToTime(e.target.value)}/>
+        </div>
+        <div style={{flex:'2 1 180px',minWidth:160}}>
+          <label style={labelStyle}>STAFF NAME</label>
+          <input type="text" placeholder="Type to filter staff..." style={inputStyle} value={staffSearch} onChange={e=>setStaffSearch(e.target.value)}/>
+        </div>
+        <div style={{display:'flex',gap:8,flexShrink:0}}>
+          <button onClick={handleApply}
+            style={{padding:'8px 20px',borderRadius:8,background:'var(--accent)',border:'none',color:'#000',fontWeight:700,fontSize:13,cursor:'pointer',whiteSpace:'nowrap'}}>
+            ✦ Apply Filter
+          </button>
+          <button onClick={()=>{setFromDate(weekAgo);setToDate(today);setFromTime('00:00');setToTime('23:59');setStaffSearch('');}}
+            style={{padding:'8px 14px',borderRadius:8,background:'transparent',border:'1px solid var(--border)',color:'var(--text-secondary)',fontSize:13,cursor:'pointer'}}>
+            Reset
+          </button>
+        </div>
+      </div>
+
+      <div style={{display:'flex',gap:0,border:'1px solid var(--border)',borderRadius:12,overflow:'hidden',minHeight:500}}>
+
+        {/* LEFT: Staff List */}
+        <div style={{width:270,minWidth:250,background:'var(--card-bg)',borderRight:'1px solid var(--border)',overflowY:'auto',maxHeight:620}}>
+          <div style={{padding:'10px 12px',position:'sticky',top:0,background:'var(--card-bg)',zIndex:1,borderBottom:'1px solid var(--border)',fontSize:11,color:'var(--text-muted)',fontWeight:700}}>
+            {filtered.length} STAFF {staffSearch && `— filtered by "${staffSearch}"`}
+          </div>
+          {filtered.length===0&&<div style={{padding:24,textAlign:'center',color:'var(--text-muted)',fontSize:13}}>No staff match "{staffSearch}"</div>}
+          {filtered.map((p,idx)=>(
+            <div key={p.deviceId} onClick={()=>setSelected(p.deviceId===selected?null:p.deviceId)}
+              style={{padding:'11px 13px',cursor:'pointer',borderBottom:'1px solid var(--border)',borderLeft:selected===p.deviceId?'3px solid var(--accent)':'3px solid transparent',background:selected===p.deviceId?'rgba(0,209,255,0.08)':'transparent',transition:'all 0.15s'}}>
+              <div style={{display:'flex',alignItems:'center',gap:9}}>
+                <div style={{width:36,height:36,borderRadius:'50%',background:`hsl(${idx*55},60%,35%)`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:14,fontWeight:700,flexShrink:0,color:'#fff'}}>{p.name[0]?.toUpperCase()}</div>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontWeight:600,fontSize:13,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{p.name}</div>
+                  <div style={{fontSize:11,color:'var(--text-muted)'}}>{p.department}</div>
+                </div>
+                <div style={{textAlign:'right',flexShrink:0}}>
+                  <div style={{fontSize:14,fontWeight:700,color:sc(p.productivityPct)}}>{p.productivityPct}%</div>
+                  <div style={{fontSize:10,color:'var(--text-muted)'}}>{p.totalShots}📸</div>
+                </div>
+              </div>
+              <div style={{display:'flex',gap:2,marginTop:7,height:18,alignItems:'flex-end'}}>
+                {p.trend.map((d,i)=>(
+                  <div key={i} title={`${fd(d.date)}: ${d.total} shots`} style={{flex:1,display:'flex',flexDirection:'column',gap:1,alignItems:'stretch'}}>
+                    <div style={{height:d.total>0?Math.max(3,Math.round(d.working/Math.max(d.total,1)*14)):0,background:'#00D1FF',borderRadius:2}}/>
+                    <div style={{height:d.total>0?Math.max(2,Math.round(d.idle/Math.max(d.total,1)*14)):0,background:'#FFA726',borderRadius:2}}/>
+                  </div>
+                ))}
+              </div>
+              <div style={{display:'flex',justifyContent:'space-between',marginTop:2}}>
+                <span style={{fontSize:9,color:'var(--text-muted)'}}>{fd(p.weekDates?.[0])}</span>
+                <span style={{fontSize:9,color:'var(--text-muted)'}}>{fd(p.weekDates?.[6])}</span>
+              </div>
+              <div style={{marginTop:5,display:'flex',gap:5,alignItems:'center'}}>
+                <span style={{width:5,height:5,borderRadius:'50%',background:p.status==='online'?'#00E676':p.status==='idle'?'#FFA726':'#555',display:'inline-block'}}/>
+                <span style={{fontSize:10,color:'var(--text-muted)'}}>{p.status}</span>
+                {p.lastActive&&<span style={{fontSize:10,color:'var(--text-muted)',marginLeft:'auto'}}>Last: {fd(p.lastActive)}</span>}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* RIGHT panel */}
+        <div style={{flex:1,overflowY:'auto',maxHeight:620,padding:'20px 22px'}}>
+
+          {/* No selection: team overview */}
+          {!selected && (
+            <div>
+              <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(130px,1fr))',gap:12,marginBottom:22}}>
+                {[
+                  {label:'Total Staff',val:filtered.length,icon:'👥',color:'var(--accent)'},
+                  {label:'Online Now',val:filtered.filter(p=>p.status==='online').length,icon:'🟢',color:'#00E676'},
+                  {label:'Avg Productivity',val:`${filtered.length?Math.round(filtered.reduce((s,p)=>s+p.productivityPct,0)/filtered.length):0}%`,icon:'📈',color:'#00D1FF'},
+                  {label:'Week Screenshots',val:filtered.reduce((s,p)=>s+p.totalShots,0),icon:'📸',color:'#FFA726'},
+                ].map((k,i)=>(
+                  <div key={i} style={{background:'var(--bg)',border:'1px solid var(--border)',borderRadius:10,padding:'12px 14px'}}>
+                    <div style={{fontSize:10,color:'var(--text-muted)',fontWeight:700,textTransform:'uppercase'}}>{k.icon} {k.label}</div>
+                    <div style={{fontSize:26,fontWeight:800,color:k.color,marginTop:3}}>{k.val}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{fontWeight:700,fontSize:14,marginBottom:12}}>🏆 Productivity Ranking — {fromDate} → {toDate} · {fromTime}–{toTime}</div>
+              {[...filtered].sort((a,b)=>b.productivityPct-a.productivityPct).map((p,i)=>(
+                <div key={p.deviceId} onClick={()=>setSelected(p.deviceId)} style={{display:'flex',alignItems:'center',gap:12,padding:'10px 14px',borderRadius:8,marginBottom:6,cursor:'pointer',background:'var(--bg)',border:'1px solid var(--border)',transition:'border-color 0.15s'}}
+                  onMouseEnter={e=>e.currentTarget.style.borderColor='var(--accent)'}
+                  onMouseLeave={e=>e.currentTarget.style.borderColor='var(--border)'}>
+                  <div style={{fontSize:16,fontWeight:800,color:'var(--text-muted)',width:22}}>#{i+1}</div>
+                  <div style={{width:34,height:34,borderRadius:'50%',background:`hsl(${i*55},60%,35%)`,display:'flex',alignItems:'center',justifyContent:'center',fontWeight:700,color:'#fff',fontSize:13}}>{p.name[0]?.toUpperCase()}</div>
+                  <div style={{flex:1}}>
+                    <div style={{fontWeight:600,fontSize:13}}>{p.name}</div>
+                    <div style={{fontSize:11,color:'var(--text-muted)'}}>{p.department}</div>
+                  </div>
+                  <div style={{width:110}}><div style={{height:5,background:'var(--border)',borderRadius:3,overflow:'hidden'}}><div style={{height:'100%',width:`${p.productivityPct}%`,background:sc(p.productivityPct),borderRadius:3}}/></div></div>
+                  <div style={{fontWeight:700,fontSize:14,color:sc(p.productivityPct),width:42,textAlign:'right'}}>{p.productivityPct}%</div>
+                  <div style={{fontSize:11,color:'var(--text-muted)',width:55,textAlign:'right'}}>{p.totalShots} shots</div>
+                  <div style={{fontSize:11,color:'var(--accent)'}}>View →</div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Selected person drilldown */}
+          {selected && selP && (
+            <div>
+              <div style={{display:'flex',alignItems:'center',gap:14,marginBottom:18,padding:'14px 18px',background:'var(--bg)',border:'1px solid var(--border)',borderRadius:10}}>
+                <div style={{width:52,height:52,borderRadius:'50%',background:'linear-gradient(135deg,#00D1FF,#0070FF)',display:'flex',alignItems:'center',justifyContent:'center',fontSize:20,fontWeight:800,color:'#fff'}}>{selP.name[0]?.toUpperCase()}</div>
+                <div style={{flex:1}}>
+                  <div style={{fontSize:18,fontWeight:800}}>{selP.name}</div>
+                  <div style={{fontSize:12,color:'var(--text-muted)'}}>{selP.department} · {selP.status} · {fromDate} to {toDate} · {fromTime}–{toTime}</div>
+                </div>
+                <div style={{textAlign:'center',padding:'10px 18px',border:`2px solid ${sc(selP.productivityPct)}`,borderRadius:10}}>
+                  <div style={{fontSize:26,fontWeight:800,color:sc(selP.productivityPct)}}>{selP.productivityPct}%</div>
+                  <div style={{fontSize:10,color:'var(--text-muted)',fontWeight:600}}>WEEKLY</div>
+                </div>
+              </div>
+              <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:10,marginBottom:18}}>
+                {[{l:'Total',v:selP.totalShots,c:'var(--accent)',i:'📸'},{l:'Working',v:selP.totalWorking,c:'#00E676',i:'⚡'},{l:'Idle',v:selP.totalIdle,c:'#FFA726',i:'💤'},{l:'Suspicious',v:selP.totalSuspicious,c:'#FF5252',i:'🚨'}].map((k,i)=>(
+                  <div key={i} style={{background:'var(--bg)',border:'1px solid var(--border)',borderRadius:8,padding:'10px 12px'}}>
+                    <div style={{fontSize:10,color:'var(--text-muted)',fontWeight:700}}>{k.i} {k.l}</div>
+                    <div style={{fontSize:22,fontWeight:800,color:k.c,marginTop:2}}>{k.v}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{background:'var(--bg)',border:'1px solid var(--border)',borderRadius:10,padding:'14px 16px',marginBottom:18}}>
+                <div style={{fontWeight:700,fontSize:13,marginBottom:12}}>📅 7-Day Activity Trend</div>
+                <ResponsiveContainer width="100%" height={180}>
+                  <BarChart data={selP.trend.map(d=>({date:fd(d.date),Working:d.working,Idle:d.idle,Suspicious:d.suspicious}))}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)"/>
+                    <XAxis dataKey="date" stroke="#5A6A7A" fontSize={10}/>
+                    <YAxis stroke="#5A6A7A" fontSize={10}/>
+                    <Tooltip contentStyle={{background:'#1E2A3A',border:'1px solid rgba(0,209,255,0.2)',borderRadius:8,fontSize:11}}/>
+                    <Legend/>
+                    <Bar dataKey="Working" fill="#00D1FF" stackId="a"/>
+                    <Bar dataKey="Idle" fill="#FFA726" stackId="a"/>
+                    <Bar dataKey="Suspicious" fill="#FF5252" stackId="a" radius={[4,4,0,0]}/>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:14,marginBottom:18}}>
+                {selP.topApps.length>0&&(
+                  <div style={{background:'var(--bg)',border:'1px solid var(--border)',borderRadius:10,padding:'14px 16px'}}>
+                    <div style={{fontWeight:700,fontSize:13,marginBottom:10}}>📱 Top Apps This Week</div>
+                    {selP.topApps.map((a,i)=>(
+                      <div key={i} style={{display:'flex',alignItems:'center',gap:8,marginBottom:8}}>
+                        <div style={{width:18,fontSize:10,color:'var(--text-muted)',textAlign:'right'}}>#{i+1}</div>
+                        <div style={{width:100,fontSize:12,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{a.app}</div>
+                        <div style={{flex:1,height:6,background:'var(--border)',borderRadius:3,overflow:'hidden'}}><div style={{height:'100%',width:`${Math.round(a.count/Math.max(selP.topApps[0].count,1)*100)}%`,background:i===0?'var(--accent)':i<3?'#00E676':'#5A6A7A',borderRadius:3}}/></div>
+                        <div style={{fontSize:11,color:'var(--text-muted)',width:28,textAlign:'right'}}>{a.count}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {detail&&detail.total>0&&(
+                  <div style={{background:'var(--bg)',border:'1px solid var(--border)',borderRadius:10,padding:'14px 16px'}}>
+                    <div style={{fontWeight:700,fontSize:13,marginBottom:10}}>🗓 Distribution ({detailDate} · {fromTime}–{toTime})</div>
+                    <ResponsiveContainer width="100%" height={150}>
+                      <PieChart>
+                        <Pie data={[{name:'Working',value:detail.working,color:'#00D1FF'},{name:'Idle',value:detail.idle,color:'#FFA726'},{name:'Suspicious',value:detail.suspicious,color:'#FF5252'}].filter(d=>d.value>0)} cx="50%" cy="50%" innerRadius={40} outerRadius={65} dataKey="value" paddingAngle={3}>
+                          {[{color:'#00D1FF'},{color:'#FFA726'},{color:'#FF5252'}].map((e,i)=><Cell key={i} fill={e.color}/>)}
+                        </Pie>
+                        <Tooltip contentStyle={{background:'#1E2A3A',border:'1px solid rgba(0,209,255,0.2)',borderRadius:8,fontSize:11}}/>
+                        <Legend/>
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
+                )}
+              </div>
+              {/* Screenshot timeline */}
+              <div style={{background:'var(--bg)',border:'1px solid var(--border)',borderRadius:10,overflow:'hidden'}}>
+                <div style={{padding:'12px 16px',borderBottom:'1px solid var(--border)',display:'flex',alignItems:'center',gap:10,flexWrap:'wrap'}}>
+                  <div style={{fontWeight:700,fontSize:13}}>📸 Screenshot Timeline</div>
+                  <div style={{display:'flex',gap:5,flexWrap:'wrap',flex:1}}>
+                    {availDates.slice(0,7).map(d=>(
+                      <button key={d} onClick={()=>{setDetailDate(d);loadDetail(selected,d,fromTime,toTime);}}
+                        style={{padding:'3px 9px',borderRadius:5,border:'1px solid var(--border)',background:detailDate===d?'var(--accent)':'transparent',color:detailDate===d?'#000':'var(--text-secondary)',fontSize:11,cursor:'pointer',fontWeight:detailDate===d?700:400}}>
+                        {fd(d)}
+                      </button>
+                    ))}
+                  </div>
+                  {detail&&<span style={{fontSize:11,color:'var(--text-muted)'}}>{detail.total} captures · {detail.pct}% productive</span>}
+                </div>
+                {loading?(<div style={{padding:32,textAlign:'center',color:'var(--text-muted)'}}>⏳ Loading...</div>)
+                :detail?.total===0?(<div style={{padding:32,textAlign:'center',color:'var(--text-muted)'}}>📭 No screenshots for {detailDate} between {fromTime}–{toTime}</div>)
+                :(detail?.screenshots.map((ss,i)=>{
+                  const st=clsfy(ss.app_name,ss.window_title);
+                  const cols={working:'#00D1FF',idle:'#FFA726',suspicious:'#FF5252'};
+                  return(
+                    <div key={i} style={{display:'flex',gap:10,padding:'8px 16px',borderBottom:'1px solid rgba(255,255,255,0.04)',alignItems:'flex-start'}}>
+                      <div style={{fontSize:11,color:'var(--text-muted)',width:45,flexShrink:0,paddingTop:2}}>{new Date(ss.timestamp).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit',hour12:false})}</div>
+                      <div style={{width:6,height:6,borderRadius:'50%',background:cols[st],marginTop:5,flexShrink:0}}/>
+                      {ss.filename&&<img src={`${apiBase}/screenshots/${ss.filename}`} alt="shot" style={{width:75,height:46,objectFit:'cover',borderRadius:5,border:'1px solid var(--border)',flexShrink:0,cursor:'zoom-in'}} onError={e=>e.target.style.display='none'} onClick={()=>window.open(`${apiBase}/screenshots/${ss.filename}`,'_blank')}/>}
+                      <div style={{flex:1,minWidth:0}}>
+                        <div style={{display:'flex',gap:6,alignItems:'center',marginBottom:2}}>
+                          <span style={{fontSize:9,fontWeight:700,padding:'2px 6px',borderRadius:3,background:`${cols[st]}22`,color:cols[st],textTransform:'uppercase'}}>{st}</span>
+                          {ss.app_name&&<span style={{fontSize:12,color:'var(--text-secondary)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{ss.app_name}</span>}
+                        </div>
+                        {ss.window_title&&<div style={{fontSize:11,color:'var(--text-muted)',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{ss.window_title}</div>}
+                      </div>
+                    </div>
+                  );
+                }))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+

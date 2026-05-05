@@ -9,21 +9,18 @@ export default function Screenshots({ apiBase }) {
   const [filter, setFilter] = useState('All');
   const [viewMode, setViewMode] = useState('grid');
   const [page, setPage] = useState(1);
-  const [lightboxIdx, setLightboxIdx] = useState(null); // fullscreen index
+  const [lightboxIdx, setLightboxIdx] = useState(null);
+  const [availableDates, setAvailableDates] = useState([]);
+  const [loading, setLoading] = useState(true);
 
   const filters = ['All', 'Active', 'Idle', 'Suspicious'];
 
-  useEffect(() => {
-    fetch(`${apiBase}/api/devices`).then(r => r.json()).then(d => {
-      setDevices(d);
-      if (d.length) loadAllScreenshots(d);
-    }).catch(() => {});
-  }, [apiBase]);
-
-  const loadAllScreenshots = (devs) => {
-    const list = devs || devices;
-    const promises = list.map(d =>
-      fetch(`${apiBase}/api/screenshots/${d.id}?date=${dateRange}`)
+  // loadAllScreenshots always takes explicit date and devs — no stale state
+  const loadAllScreenshots = (devs, date) => {
+    if (!devs || !devs.length) return;
+    setLoading(true);
+    const promises = devs.map(d =>
+      fetch(`${apiBase}/api/screenshots/${d.id}?date=${date}`)
         .then(r => r.json())
         .then(ss => ss.map(s => ({
           ...s,
@@ -36,11 +33,39 @@ export default function Screenshots({ apiBase }) {
     );
     Promise.all(promises).then(results => {
       setAllScreenshots(results.flat().sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)));
+      setLoading(false);
     });
   };
 
-  // Re-fetch when date changes
-  useEffect(() => { if (devices.length) loadAllScreenshots(); }, [dateRange]);
+  // On mount: fetch dates → pick latest → fetch devices → load screenshots
+  useEffect(() => {
+    let chosenDate = new Date().toISOString().split('T')[0];
+
+    fetch(`${apiBase}/api/screenshots/dates`)
+      .then(r => r.json())
+      .then(dates => {
+        if (dates && dates.length > 0) {
+          setAvailableDates(dates);
+          chosenDate = dates[0]; // most recent date with data
+          setDateRange(chosenDate);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        // After dates are resolved, fetch devices and load screenshots
+        fetch(`${apiBase}/api/devices`)
+          .then(r => r.json())
+          .then(d => {
+            setDevices(d);
+            loadAllScreenshots(d, chosenDate);
+          })
+          .catch(() => setLoading(false));
+      });
+  }, [apiBase]);
+
+  // Re-fetch when user manually changes the date
+  useEffect(() => { if (devices.length) loadAllScreenshots(devices, dateRange); }, [dateRange]);
+
 
   const getStatus = (ss) => {
     if (ss.app_name?.toLowerCase().includes('idle')) return 'idle';
@@ -129,11 +154,31 @@ export default function Screenshots({ apiBase }) {
         </div>
 
         {/* Screenshot Grid */}
-        {paginated.length === 0 ? (
+        {loading ? (
+          <div className="empty-state">
+            <div className="icon" style={{ animation: 'spin 1s linear infinite', display: 'inline-block' }}>⏳</div>
+            <h3>Loading screenshots...</h3>
+            <p>Fetching data for {dateRange}</p>
+          </div>
+        ) : paginated.length === 0 ? (
           <div className="empty-state">
             <div className="icon">📸</div>
-            <h3>No screenshots found</h3>
-            <p>Try selecting a different date, staff member or status filter.</p>
+            <h3>No screenshots for {dateRange}</h3>
+            {availableDates.length > 0 ? (
+              <div>
+                <p>Screenshots are available on these dates:</p>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 12 }}>
+                  {availableDates.map(d => (
+                    <button key={d} className="btn btn-secondary btn-sm" onClick={() => { setDateRange(d); setPage(1); }}
+                      style={{ fontWeight: dateRange === d ? 700 : 400 }}>
+                      📅 {d}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <p>No screenshots yet. Install the agent on a staff PC to start capturing.</p>
+            )}
           </div>
         ) : (
           <div className="ss-grid">

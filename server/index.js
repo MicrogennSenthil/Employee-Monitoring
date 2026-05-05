@@ -725,6 +725,14 @@ app.post('/api/screenshots', uploadSS.single('screenshot'), (req, res) => {
   res.status(201).json({ id, filename: req.file?.filename });
 });
 
+// Get all dates that have screenshots (for date picker auto-select)
+app.get('/api/screenshots/dates', (req, res) => {
+  const dates = db.prepare(
+    `SELECT DISTINCT date(timestamp) as d FROM screenshots ORDER BY d DESC`
+  ).all().map(r => r.d);
+  res.json(dates);
+});
+
 app.get('/api/screenshots/:deviceId', (req, res) => {
   const date = req.query.date || new Date().toISOString().split('T')[0];
   const shots = db.prepare('SELECT * FROM screenshots WHERE device_id = ? AND date(timestamp) = ? ORDER BY timestamp ASC').all(req.params.deviceId, date);
@@ -947,6 +955,53 @@ app.get('/api/reports/daily', (req, res) => {
     WHERE r.date = ? ORDER BY r.productivity_score DESC
   `).all(date);
   res.json(reports.map(r => ({ ...r, top_apps: r.top_apps ? JSON.parse(r.top_apps) : [], topApps: r.top_apps ? JSON.parse(r.top_apps) : [] })));
+});
+
+// Weekly summary per device — computed live from screenshots
+app.get('/api/reports/weekly-summary', (req, res) => {
+  const days = 7;
+  const dates = Array.from({ length: days }, (_, i) => {
+    const d = new Date(); d.setDate(d.getDate() - i);
+    return d.toISOString().split('T')[0];
+  }).reverse();
+
+  const devices = db.prepare(`
+    SELECT d.*, e.name as employee_name, e.department
+    FROM devices d LEFT JOIN employees e ON d.employee_id = e.id
+    WHERE d.is_active = 1
+  `).all();
+
+  const classify = (a = '', t = '') => {
+    a = a.toLowerCase(); t = t.toLowerCase();
+    if (!a || a === 'idle') return 'idle';
+    if (['youtube','facebook','instagram','twitter','netflix','tiktok','whatsapp'].some(x => a.includes(x) || t.includes(x))) return 'suspicious';
+    return 'working';
+  };
+
+  const result = devices.map(dev => {
+    const trend = dates.map(date => {
+      const shots = db.prepare(`SELECT app_name, window_title FROM screenshots WHERE device_id = ? AND date(timestamp) = ?`).all(dev.id, date);
+      const w = shots.filter(s => classify(s.app_name, s.window_title) === 'working').length;
+      const id = shots.filter(s => classify(s.app_name, s.window_title) === 'idle').length;
+      const su = shots.filter(s => classify(s.app_name, s.window_title) === 'suspicious').length;
+      return { date, total: shots.length, working: w, idle: id, suspicious: su };
+    });
+    const totalShots = trend.reduce((s, d) => s + d.total, 0);
+    const totalWorking = trend.reduce((s, d) => s + d.working, 0);
+    const totalIdle = trend.reduce((s, d) => s + d.idle, 0);
+    const totalSuspicious = trend.reduce((s, d) => s + d.suspicious, 0);
+    const productivityPct = totalShots > 0 ? Math.round(totalWorking / totalShots * 100) : 0;
+    const appRows = db.prepare(`SELECT app_name, COUNT(*) as cnt FROM screenshots WHERE device_id = ? AND date(timestamp) >= ? GROUP BY app_name ORDER BY cnt DESC LIMIT 5`).all(dev.id, dates[0]);
+    const lastActive = db.prepare(`SELECT MAX(date(timestamp)) as d FROM screenshots WHERE device_id = ?`).get(dev.id)?.d || null;
+    return {
+      deviceId: dev.id, name: dev.employee_name || dev.hostname,
+      department: dev.department || 'General', status: dev.status,
+      trend, totalShots, totalWorking, totalIdle, totalSuspicious,
+      productivityPct, lastActive, weekDates: dates,
+      topApps: appRows.map(r => ({ app: r.app_name || 'Unknown', count: r.cnt })),
+    };
+  });
+  res.json(result);
 });
 
 app.get('/api/reports/weekly', (req, res) => {
