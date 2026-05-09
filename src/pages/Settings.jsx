@@ -225,6 +225,55 @@ export default function Settings({ apiBase }) {
           </div>
         </div>
 
+        {/* ══════════════════════════════════════════════════ */}
+        {/* STAFF AGENT FILE                                  */}
+        {/* ══════════════════════════════════════════════════ */}
+        <div className="staff-file-card" style={{ marginTop: 24 }}>
+          <div className="staff-file-left">
+            <div className="staff-file-icon">💻</div>
+            <div>
+              <div className="staff-file-title">
+                Staff Agent Installer
+                <span className="os-badge">Windows</span>
+              </div>
+              <div className="staff-file-desc">
+                Download and send this file to your staff PCs. Staff double-click it — setup is fully automatic.
+              </div>
+              <div className="staff-file-steps">
+                <div className="staff-step"><span className="staff-step-num">1</span>Click Download</div>
+                <span className="staff-step-arrow">→</span>
+                <div className="staff-step"><span className="staff-step-num">2</span>Send to staff PC</div>
+                <span className="staff-step-arrow">→</span>
+                <div className="staff-step"><span className="staff-step-num">3</span>Staff double-clicks</div>
+                <span className="staff-step-arrow">→</span>
+                <div className="staff-step"><span className="staff-step-num">4</span>Enter name & dept only</div>
+                <span className="staff-step-arrow">→</span>
+                <div className="staff-step"><span className="staff-step-num">5</span>Auto-installs & starts</div>
+              </div>
+              <div className="staff-file-bullets">
+                <span>✅ Server URL pre-configured</span>
+                <span>✅ Auto-installs Node.js if missing</span>
+                <span>✅ Registers device automatically</span>
+                <span>✅ Runs hidden in background</span>
+                <span>✅ Starts on Windows boot</span>
+              </div>
+            </div>
+          </div>
+          <div className="staff-file-right">
+            <a
+              href={`${apiBase}/api/agent/download/windows`}
+              download="EmpMonitor_Staff_Setup.bat"
+              className="staff-download-btn"
+              id="staff-download-btn"
+            >
+              <span className="staff-download-icon">⬇</span>
+              Download Staff Setup File
+              <span className="staff-file-ext">.bat</span>
+            </a>
+            <div className="staff-file-hint">~5 KB · Windows 10/11</div>
+          </div>
+        </div>
+
         {/* Save Settings Button */}
         <div className="settings-save-bar">
           {saveStatus === 'saved' && <span className="save-msg success">✅ Settings saved successfully!</span>}
@@ -457,6 +506,160 @@ export default function Settings({ apiBase }) {
           .settings-grid { grid-template-columns:1fr; }
           .settings-save-bar { flex-direction:column; align-items:stretch; }
           .settings-save-bar button { width:100%; }
+          .staff-file-card { flex-direction:column; gap:20px; }
+          .staff-file-right { align-items:stretch; }
+          .staff-download-btn { justify-content:center; }
+          .staff-file-steps { flex-wrap:wrap; }
+        }
+
+        /* Staff Agent File Card */
+        .staff-file-card {
+          display:flex;
+          align-items:center;
+          justify-content:space-between;
+          gap:32px;
+          background:linear-gradient(135deg, rgba(0,209,255,0.06) 0%, rgba(0,209,255,0.02) 100%);
+          border:1px solid rgba(0,209,255,0.25);
+          border-radius:var(--radius);
+          padding:28px 28px;
+          position:relative;
+          overflow:hidden;
+        }
+        .staff-file-card::before {
+          content:'';
+          position:absolute;
+          top:0; left:0; right:0; height:2px;
+          background:linear-gradient(90deg,var(--accent),transparent);
+          border-radius:var(--radius) var(--radius) 0 0;
+        }
+        .staff-file-left {
+          display:flex;
+          align-items:flex-start;
+          gap:20px;
+          flex:1;
+        }
+        .staff-file-icon {
+          font-size:36px;
+          flex-shrink:0;
+          line-height:1;
+          margin-top:2px;
+        }
+        .staff-file-title {
+          font-size:17px;
+          font-weight:700;
+          color:var(--text-primary);
+          margin-bottom:8px;
+          display:flex;
+          align-items:center;
+          gap:10px;
+        }
+        .os-badge {
+          font-size:10px;
+          font-weight:700;
+          padding:3px 9px;
+          border-radius:99px;
+          background:rgba(0,120,215,0.2);
+          color:#60b3ff;
+          border:1px solid rgba(0,120,215,0.35);
+          letter-spacing:0.4px;
+          text-transform:uppercase;
+        }
+        .staff-file-desc {
+          font-size:13px;
+          color:var(--text-secondary);
+          margin-bottom:16px;
+          line-height:1.5;
+        }
+        .staff-file-steps {
+          display:flex;
+          align-items:center;
+          gap:6px;
+          margin-bottom:16px;
+          flex-wrap:wrap;
+        }
+        .staff-step {
+          display:flex;
+          align-items:center;
+          gap:6px;
+          font-size:11px;
+          font-weight:600;
+          color:var(--text-secondary);
+          background:var(--bg-card);
+          border:1px solid var(--border);
+          padding:5px 10px;
+          border-radius:6px;
+        }
+        .staff-step-num {
+          display:inline-flex;
+          align-items:center;
+          justify-content:center;
+          width:18px; height:18px;
+          border-radius:50%;
+          background:var(--accent);
+          color:#000;
+          font-size:10px;
+          font-weight:800;
+          flex-shrink:0;
+        }
+        .staff-step-arrow {
+          color:var(--text-muted);
+          font-size:13px;
+        }
+        .staff-file-bullets {
+          display:flex;
+          flex-wrap:wrap;
+          gap:8px;
+        }
+        .staff-file-bullets span {
+          font-size:11px;
+          color:var(--text-muted);
+          background:var(--bg-elevated);
+          padding:4px 10px;
+          border-radius:6px;
+          border:1px solid var(--border);
+        }
+        .staff-file-right {
+          display:flex;
+          flex-direction:column;
+          align-items:center;
+          gap:10px;
+          flex-shrink:0;
+        }
+        .staff-download-btn {
+          display:inline-flex;
+          align-items:center;
+          gap:10px;
+          background:var(--accent);
+          color:#000;
+          font-size:14px;
+          font-weight:700;
+          padding:14px 26px;
+          border-radius:var(--radius-sm);
+          text-decoration:none;
+          transition:var(--transition);
+          white-space:nowrap;
+          box-shadow:0 4px 20px rgba(0,209,255,0.25);
+        }
+        .staff-download-btn:hover {
+          background:var(--accent-hover);
+          box-shadow:0 6px 30px rgba(0,209,255,0.45);
+          transform:translateY(-1px);
+        }
+        .staff-download-icon {
+          font-size:18px;
+        }
+        .staff-file-ext {
+          font-size:11px;
+          font-weight:600;
+          background:rgba(0,0,0,0.2);
+          padding:2px 7px;
+          border-radius:4px;
+          letter-spacing:0.3px;
+        }
+        .staff-file-hint {
+          font-size:11px;
+          color:var(--text-muted);
+          text-align:center;
         }
       `}</style>
     </>

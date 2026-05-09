@@ -788,162 +788,183 @@ app.get('/api/agent/agent.py', (req, res) => {
   res.send(fs.readFileSync(fp, 'utf-8'));
 });
 
+// ── Serve agent.js for download ───────────────────────────────
+app.get('/api/agent/file/agent.js', (req, res) => {
+  const fp = path.join(__dirname, '..', 'agent', 'agent.js');
+  if (!fs.existsSync(fp)) return res.status(404).send('Agent not found');
+  res.setHeader('Content-Disposition', 'attachment; filename="agent.js"');
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  res.send(fs.readFileSync(fp, 'utf-8'));
+});
+
 // ── Generate & serve Windows installer .bat ───────────────────
 app.get('/api/agent/download/windows', (req, res) => {
   const serverUrl = `${req.protocol}://${req.get('host')}`;
 
-  // Embed full PowerShell GUI installer inside the .bat
   const bat = `@echo off
-setlocal EnableDelayedExpansion
+setlocal ENABLEDELAYEDEXPANSION
 :: ============================================================
-::  Sentinel Admin — Staff Agent Installer
-::  Double-click to install. Run as Administrator for best results.
+::  EmpMonitor — Staff PC One-Click Installer
+::  Staff just double-clicks this. No manual config needed.
+::  Server URL is pre-configured by admin.
 :: ============================================================
-set "SENTINEL_URL=${serverUrl}"
-set "AGENT_DIR=%APPDATA%\\SentinelAgent"
+set "SERVER_URL=${serverUrl}"
 
-:: Request admin elevation if not already
+title EmpMonitor Setup
+color 0A
+
+:: ─── SELF-ELEVATE TO ADMIN ────────────────────────────────────
 net session >nul 2>&1
 if %errorLevel% neq 0 (
-    powershell -Command "Start-Process '%~f0' -Verb RunAs" >nul 2>&1
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
     exit /b
 )
 
-:: Launch PowerShell GUI installer
-powershell.exe -ExecutionPolicy Bypass -WindowStyle Hidden -Command ^
-"Add-Type -AssemblyName System.Windows.Forms; ^
-Add-Type -AssemblyName System.Drawing; ^
-$url = '${serverUrl}'; ^
-$form = New-Object System.Windows.Forms.Form; ^
-$form.Text = 'Sentinel Admin — Agent Setup'; ^
-$form.Size = New-Object System.Drawing.Size(480, 540); ^
-$form.StartPosition = 'CenterScreen'; ^
-$form.BackColor = [System.Drawing.Color]::FromArgb(15,23,42); ^
-$form.ForeColor = [System.Drawing.Color]::White; ^
-$form.FormBorderStyle = 'FixedDialog'; ^
-$form.MaximizeBox = $false; ^
-$font = New-Object System.Drawing.Font('Segoe UI', 10); ^
-$fontBold = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold); ^
-$fontTitle = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold); ^
-$title = New-Object System.Windows.Forms.Label; ^
-$title.Text = 'SENTINEL ADMIN'; ^
-$title.Font = $fontTitle; ^
-$title.ForeColor = [System.Drawing.Color]::FromArgb(0,209,255); ^
-$title.Location = New-Object System.Drawing.Point(20,20); ^
-$title.AutoSize = $true; ^
-$form.Controls.Add($title); ^
-$sub = New-Object System.Windows.Forms.Label; ^
-$sub.Text = 'Staff Monitoring Agent — Setup Wizard'; ^
-$sub.Font = $font; ^
-$sub.ForeColor = [System.Drawing.Color]::FromArgb(100,120,140); ^
-$sub.Location = New-Object System.Drawing.Point(20,50); ^
-$sub.AutoSize = $true; ^
-$form.Controls.Add($sub); ^
-$sep = New-Object System.Windows.Forms.Label; ^
-$sep.BackColor = [System.Drawing.Color]::FromArgb(30,50,70); ^
-$sep.Location = New-Object System.Drawing.Point(0,80); ^
-$sep.Size = New-Object System.Drawing.Size(480,1); ^
-$form.Controls.Add($sep); ^
-function MakeLabel([string]$$t, [int]$$y) { ^
-  $$l = New-Object System.Windows.Forms.Label; ^
-  $$l.Text = $$t; $$l.Font = $font; ^
-  $$l.ForeColor = [System.Drawing.Color]::FromArgb(160,180,200); ^
-  $$l.Location = New-Object System.Drawing.Point(20, $$y); ^
-  $$l.AutoSize = $$true; $form.Controls.Add($$l) } ^
-function MakeInput([string]$$val, [int]$$y, [bool]$$ro=$$false) { ^
-  $$tb = New-Object System.Windows.Forms.TextBox; ^
-  $$tb.Text = $$val; $$tb.ReadOnly = $$ro; ^
-  $$tb.Font = $font; ^
-  $$tb.BackColor = [System.Drawing.Color]::FromArgb(20,35,55); ^
-  $$tb.ForeColor = if ($$ro) { [System.Drawing.Color]::FromArgb(100,120,140) } else { [System.Drawing.Color]::White }; ^
-  $$tb.BorderStyle = 'FixedSingle'; ^
-  $$tb.Location = New-Object System.Drawing.Point(20, $$y); ^
-  $$tb.Size = New-Object System.Drawing.Size(430, 30); ^
-  $form.Controls.Add($$tb); return $$tb } ^
-MakeLabel 'EMPLOYEE NAME *' 100; ^
-$$tbName = MakeInput '' 125; ^
-MakeLabel 'DEPARTMENT' 170; ^
-$$tbDept = MakeInput 'General' 195; ^
-MakeLabel 'SERVER URL (pre-configured)' 240; ^
-$$tbUrl = MakeInput $$url 265 $$true; ^
-$$status = New-Object System.Windows.Forms.Label; ^
-$$status.Font = $font; ^
-$$status.ForeColor = [System.Drawing.Color]::FromArgb(100,120,140); ^
-$$status.Location = New-Object System.Drawing.Point(20,310); ^
-$$status.Size = New-Object System.Drawing.Size(430,50); ^
-$$status.Text = 'Fill in your name and click Install.'; ^
-$form.Controls.Add($$status); ^
-$$prog = New-Object System.Windows.Forms.ProgressBar; ^
-$$prog.Location = New-Object System.Drawing.Point(20,365); ^
-$$prog.Size = New-Object System.Drawing.Size(430,18); ^
-$$prog.Style = 'Continuous'; ^
-$form.Controls.Add($$prog); ^
-$$btn = New-Object System.Windows.Forms.Button; ^
-$$btn.Text = 'Install & Start Monitoring'; ^
-$$btn.Font = $fontBold; ^
-$$btn.BackColor = [System.Drawing.Color]::FromArgb(0,180,220); ^
-$$btn.ForeColor = [System.Drawing.Color]::Black; ^
-$$btn.FlatStyle = 'Flat'; ^
-$$btn.Location = New-Object System.Drawing.Point(20,400); ^
-$$btn.Size = New-Object System.Drawing.Size(430,45); ^
-$form.Controls.Add($$btn); ^
-$$btn.Add_Click({ ^
-  if ($$tbName.Text.Trim() -eq '') { $$status.ForeColor = [System.Drawing.Color]::Red; $$status.Text = 'Please enter your name.'; return } ^
-  $$btn.Enabled = $$false; ^
-  $$employeeName = $$tbName.Text.Trim(); ^
-  $$dept = $$tbDept.Text.Trim(); ^
-  $$serverUrl = $$tbUrl.Text.Trim(); ^
-  $$agentDir = \$Env:APPDATA + '\\\\SentinelAgent'; ^
-  New-Item -ItemType Directory -Force -Path $$agentDir | Out-Null; ^
-  $$status.ForeColor = [System.Drawing.Color]::FromArgb(0,180,220); ^
-  $$status.Text = 'Step 1/5: Checking Python...'; $$prog.Value = 10; ^
-  $$form.Refresh(); ^
-  $$py = Get-Command python -ErrorAction SilentlyContinue; ^
-  if (-not $$py) { $$py = Get-Command py -ErrorAction SilentlyContinue } ^
-  if (-not $$py) { ^
-    $$status.Text = 'Step 1/5: Installing Python... (this may take 2 min)'; ^
-    $$form.Refresh(); ^
-    Start-Process 'winget' -ArgumentList 'install Python.Python.3.11 --silent --accept-package-agreements' -Wait -NoNewWindow; ^
-    $$env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User'); ^
-  } ^
-  $$prog.Value = 30; ^
-  $$status.Text = 'Step 2/5: Installing required packages...'; $$form.Refresh(); ^
-  Start-Process 'python' -ArgumentList '-m pip install requests pillow psutil --quiet' -Wait -NoNewWindow; ^
-  $$prog.Value = 50; ^
-  $$status.Text = 'Step 3/5: Downloading agent...'; $$form.Refresh(); ^
-  Invoke-WebRequest -Uri ($$serverUrl + '/api/agent/agent.py') -OutFile ($$agentDir + '\\\\agent.py'); ^
-  $$prog.Value = 65; ^
-  $$status.Text = 'Step 4/5: Registering device...'; $$form.Refresh(); ^
-  $$hostname = [System.Net.Dns]::GetHostName(); ^
-  $$os = [System.Environment]::OSVersion.VersionString; ^
-  $$regBody = @{ hostname=$$hostname; os=$$os; employeeName=$$employeeName; department=$$dept; agentVersion='2.1.0-win' } | ConvertTo-Json; ^
-  $$resp = Invoke-RestMethod -Uri ($$serverUrl + '/api/devices/register') -Method POST -Body $$regBody -ContentType 'application/json'; ^
-  $$deviceId = $$resp.deviceId; ^
-  $$prog.Value = 80; ^
-  $$status.Text = 'Step 5/5: Creating config & autostart...'; $$form.Refresh(); ^
-  $$config = @{ serverUrl=$$serverUrl; deviceId=$$deviceId; agentPassword=''; employeeName=$$employeeName; department=$$dept; interval=120 } | ConvertTo-Json; ^
-  Set-Content -Path ($$agentDir + '\\\\config.json') -Value $$config -Encoding UTF8; ^
-  $$startBat = $$agentDir + '\\\\start.bat'; ^
-  Set-Content -Path $$startBat -Value ('@echo off\npythonw \"' + $$agentDir + '\\\\agent.py\"') -Encoding ASCII; ^
-  $$startupFolder = [System.Environment]::GetFolderPath('Startup'); ^
-  Copy-Item $$startBat ($$startupFolder + '\\\\SentinelAgent.bat') -Force; ^
-  Start-Process 'pythonw' -ArgumentList ('\"' + $$agentDir + '\\\\agent.py\"') -WindowStyle Hidden; ^
-  $$prog.Value = 100; ^
-  $$status.ForeColor = [System.Drawing.Color]::FromArgb(0,210,100); ^
-  $$status.Text = \\"Setup complete! Monitoring has started. \u2713\\"; ^
-  $$btn.Text = 'Done! Close this window'; ^
-  $$btn.Enabled = $$true; ^
-  $$btn.Add_Click({ $$form.Close() }); ^
-}); ^
-[void]$$form.ShowDialog()"
+:: ─── SHOW GUI SETUP FORM ──────────────────────────────────────
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing;" ^
+  "$form = New-Object System.Windows.Forms.Form;" ^
+  "$form.Text = 'EmpMonitor - Employee Setup';" ^
+  "$form.Size = New-Object System.Drawing.Size(440,360);" ^
+  "$form.StartPosition = 'CenterScreen';" ^
+  "$form.FormBorderStyle = 'FixedDialog';" ^
+  "$form.MaximizeBox = $false;" ^
+  "$form.BackColor = [System.Drawing.Color]::FromArgb(15,23,42);" ^
+  "$form.ForeColor = [System.Drawing.Color]::White;" ^
+  "$font = New-Object System.Drawing.Font('Segoe UI',10);" ^
+  "$fontBig = New-Object System.Drawing.Font('Segoe UI',14,[System.Drawing.FontStyle]::Bold);" ^
+  "$lTitle = New-Object System.Windows.Forms.Label;" ^
+  "$lTitle.Text = 'EmpMonitor Setup';" ^
+  "$lTitle.Font = $fontBig;" ^
+  "$lTitle.ForeColor = [System.Drawing.Color]::FromArgb(0,209,255);" ^
+  "$lTitle.Location = New-Object System.Drawing.Point(20,16);" ^
+  "$lTitle.AutoSize = $true; $form.Controls.Add($lTitle);" ^
+  "$lSub = New-Object System.Windows.Forms.Label;" ^
+  "$lSub.Text = 'Enter your details to set up workplace monitoring';" ^
+  "$lSub.Font = $font;" ^
+  "$lSub.ForeColor = [System.Drawing.Color]::FromArgb(100,120,140);" ^
+  "$lSub.Location = New-Object System.Drawing.Point(20,46);" ^
+  "$lSub.AutoSize = $true; $form.Controls.Add($lSub);" ^
+  "$sep = New-Object System.Windows.Forms.Label;" ^
+  "$sep.BackColor = [System.Drawing.Color]::FromArgb(30,50,70);" ^
+  "$sep.Location = New-Object System.Drawing.Point(0,75); $sep.Size = New-Object System.Drawing.Size(440,1);" ^
+  "$form.Controls.Add($sep);" ^
+  "$lbl1 = New-Object System.Windows.Forms.Label; $lbl1.Text = 'YOUR FULL NAME *'; $lbl1.Font = $font; $lbl1.ForeColor = [System.Drawing.Color]::FromArgb(160,180,200); $lbl1.Location = New-Object System.Drawing.Point(20,90); $lbl1.AutoSize = $true; $form.Controls.Add($lbl1);" ^
+  "$txt1 = New-Object System.Windows.Forms.TextBox; $txt1.Font = $font; $txt1.BackColor = [System.Drawing.Color]::FromArgb(20,35,55); $txt1.ForeColor = [System.Drawing.Color]::White; $txt1.BorderStyle = 'FixedSingle'; $txt1.Location = New-Object System.Drawing.Point(20,112); $txt1.Size = New-Object System.Drawing.Size(390,30); $form.Controls.Add($txt1);" ^
+  "$lbl2 = New-Object System.Windows.Forms.Label; $lbl2.Text = 'DEPARTMENT'; $lbl2.Font = $font; $lbl2.ForeColor = [System.Drawing.Color]::FromArgb(160,180,200); $lbl2.Location = New-Object System.Drawing.Point(20,155); $lbl2.AutoSize = $true; $form.Controls.Add($lbl2);" ^
+  "$cmb = New-Object System.Windows.Forms.ComboBox; $cmb.Font = $font; $cmb.BackColor = [System.Drawing.Color]::FromArgb(20,35,55); $cmb.ForeColor = [System.Drawing.Color]::White; $cmb.FlatStyle = 'Flat'; $cmb.DropDownStyle = 'DropDownList'; $cmb.Location = New-Object System.Drawing.Point(20,177); $cmb.Size = New-Object System.Drawing.Size(390,30);" ^
+  "$cmb.Items.AddRange(@('Engineering','Design','Marketing','Sales','HR','Finance','Operations','Support','Management','Other')); $cmb.SelectedIndex = 0; $form.Controls.Add($cmb);" ^
+  "$lbl3 = New-Object System.Windows.Forms.Label; $lbl3.Text = 'COMPUTER NAME (auto-detected)'; $lbl3.Font = $font; $lbl3.ForeColor = [System.Drawing.Color]::FromArgb(160,180,200); $lbl3.Location = New-Object System.Drawing.Point(20,220); $lbl3.AutoSize = $true; $form.Controls.Add($lbl3);" ^
+  "$txt3 = New-Object System.Windows.Forms.TextBox; $txt3.Font = $font; $txt3.BackColor = [System.Drawing.Color]::FromArgb(12,20,38); $txt3.ForeColor = [System.Drawing.Color]::FromArgb(80,100,120); $txt3.BorderStyle = 'FixedSingle'; $txt3.Text = $env:COMPUTERNAME; $txt3.ReadOnly = $true; $txt3.Location = New-Object System.Drawing.Point(20,242); $txt3.Size = New-Object System.Drawing.Size(390,30); $form.Controls.Add($txt3);" ^
+  "$btn = New-Object System.Windows.Forms.Button;" ^
+  "$btn.Text = 'Install and Start Monitoring';" ^
+  "$btn.Font = New-Object System.Drawing.Font('Segoe UI',11,[System.Drawing.FontStyle]::Bold);" ^
+  "$btn.BackColor = [System.Drawing.Color]::FromArgb(0,180,220);" ^
+  "$btn.ForeColor = [System.Drawing.Color]::Black;" ^
+  "$btn.FlatStyle = 'Flat'; $btn.Location = New-Object System.Drawing.Point(20,287); $btn.Size = New-Object System.Drawing.Size(390,42);" ^
+  "$btn.Add_Click({ if($txt1.Text.Trim() -eq '') { [System.Windows.Forms.MessageBox]::Show('Please enter your name.','Required'); return }; $form.Tag = $txt1.Text.Trim() + '|' + $cmb.SelectedItem + '|' + $txt3.Text; $form.DialogResult = 'OK'; $form.Close() });" ^
+  "$form.Controls.Add($btn); $form.AcceptButton = $btn;" ^
+  "$result = $form.ShowDialog();" ^
+  "if($result -eq 'OK' -and $form.Tag) { $form.Tag | Out-File -FilePath '%TEMP%\empmonitor_input.txt' -Encoding UTF8 } else { 'CANCELLED' | Out-File -FilePath '%TEMP%\empmonitor_input.txt' -Encoding UTF8 }"
+
+:: ─── READ FORM RESULT ─────────────────────────────────────────
+set /p FORM_RESULT=<"%TEMP%\empmonitor_input.txt"
+del "%TEMP%\empmonitor_input.txt" >nul 2>&1
+
+if "%FORM_RESULT%"=="CANCELLED" (
+    echo Setup cancelled.
+    exit /b 0
+)
+
+:: Parse name|dept|hostname
+for /f "tokens=1,2,3 delims=|" %%a in ("%FORM_RESULT%") do (
+    set EMPLOYEE_NAME=%%a
+    set DEPARTMENT=%%b
+    set SYSTEM_NAME=%%c
+)
+
+:: ─── CHECK / INSTALL NODE.JS ──────────────────────────────────
+node --version >nul 2>&1
+if %errorLevel% neq 0 (
+    powershell -NoProfile -Command "Invoke-WebRequest -Uri 'https://nodejs.org/dist/v20.11.0/node-v20.11.0-x64.msi' -OutFile '%TEMP%\node-setup.msi'"
+    msiexec /i "%TEMP%\node-setup.msi" /qn
+    set "PATH=%PATH%;C:\Program Files\nodejs"
+    timeout /t 5 /nobreak >nul
+)
+set NODE_EXE=
+for /f "delims=" %%N in ('where node 2^>nul') do ( set NODE_EXE=%%N & goto :node_ok )
+:node_ok
+if "!NODE_EXE!"=="" set NODE_EXE=C:\Program Files\nodejs\node.exe
+
+:: ─── SETUP INSTALL DIRECTORY ──────────────────────────────────
+set INSTALL_DIR=%USERPROFILE%\.empmonitor
+if not exist "%INSTALL_DIR%" mkdir "%INSTALL_DIR%"
+
+:: ─── DOWNLOAD AGENT FROM SERVER ────────────────────────────────
+powershell -NoProfile -Command "Invoke-WebRequest -Uri '${serverUrl}/api/agent/file/agent.js' -OutFile '%INSTALL_DIR%\agent.js'"
+if not exist "%INSTALL_DIR%\agent.js" (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "[System.Windows.Forms.MessageBox]::Show('Could not download agent from server. Check network connection.','Download Failed','OK','Error')"
+    exit /b 1
+)
+
+:: ─── DELETE OLD CONFIG (fresh registration) ───────────────────
+del "%INSTALL_DIR%\config.json" >nul 2>&1
+
+:: ─── REGISTER DEVICE WITH SERVER ─────────────────────────────
+powershell -NoProfile -Command ^
+  "$body = @{ hostname='%SYSTEM_NAME%'; os=[System.Environment]::OSVersion.VersionString; employeeName='%EMPLOYEE_NAME%'; department='%DEPARTMENT%'; agentVersion='2.4.0-win' } | ConvertTo-Json;" ^
+  "$r = Invoke-RestMethod -Uri '${serverUrl}/api/devices/register' -Method POST -Body $body -ContentType 'application/json';" ^
+  "$r.deviceId | Out-File '%TEMP%\empmonitor_devid.txt' -Encoding UTF8"
+
+set /p DEVICE_ID=<"%TEMP%\empmonitor_devid.txt"
+del "%TEMP%\empmonitor_devid.txt" >nul 2>&1
+
+:: ─── WRITE CONFIG FILE ────────────────────────────────────────
+powershell -NoProfile -Command ^
+  "@{ serverUrl='${serverUrl}'; deviceId='!DEVICE_ID!'; employeeName='%EMPLOYEE_NAME%'; department='%DEPARTMENT%'; interval=120 } | ConvertTo-Json | Set-Content -Path '%INSTALL_DIR%\config.json' -Encoding UTF8"
+
+:: ─── CREATE HIDDEN LAUNCHER ───────────────────────────────────
+(
+echo @echo off
+echo cd /d "%INSTALL_DIR%"
+echo :loop
+echo "!NODE_EXE!" "%INSTALL_DIR%\agent.js" "${serverUrl}" "%EMPLOYEE_NAME%"
+echo timeout /t 10 /nobreak ^>nul
+echo goto loop
+) > "%INSTALL_DIR%\start.bat"
+
+(
+echo Set WshShell = CreateObject("WScript.Shell"^)
+echo WshShell.Run """%INSTALL_DIR%\start.bat""", 0, False
+) > "%INSTALL_DIR%\hidden-start.vbs"
+
+:: ─── AUTOSTART: STARTUP FOLDER + TASK SCHEDULER ──────────────
+set STARTUP_DIR=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup
+copy /Y "%INSTALL_DIR%\hidden-start.vbs" "%STARTUP_DIR%\EmpMonitor.vbs" >nul 2>&1
+schtasks /delete /tn "EmpMonitor" /f >nul 2>&1
+schtasks /create /tn "EmpMonitor" /tr "wscript.exe \"%INSTALL_DIR%\hidden-start.vbs\"" /sc onlogon /rl highest /f >nul 2>&1
+
+:: ─── START AGENT NOW ──────────────────────────────────────────
+start "" wscript.exe "%INSTALL_DIR%\hidden-start.vbs"
+timeout /t 3 /nobreak >nul
+
+:: ─── SUCCESS DIALOG ───────────────────────────────────────────
+powershell -NoProfile -Command ^
+  "Add-Type -AssemblyName System.Windows.Forms;" ^
+  "[System.Windows.Forms.MessageBox]::Show('Setup Complete!' + [char]10 + [char]10 + 'Name: %EMPLOYEE_NAME%' + [char]10 + 'Department: %DEPARTMENT%' + [char]10 + 'Computer: %SYSTEM_NAME%' + [char]10 + [char]10 + 'The monitoring agent is now running in the background.' + [char]10 + 'It will start automatically when Windows boots.', 'EmpMonitor - Setup Complete', 'OK', 'Information')"
+
+exit /b 0
 `;
 
-  res.setHeader('Content-Disposition', 'attachment; filename="SentinelAgent_Setup.bat"');
+  res.setHeader('Content-Disposition', 'attachment; filename="EmpMonitor_Staff_Setup.bat"');
   res.setHeader('Content-Type', 'application/octet-stream');
   res.send(bat);
 });
 
 
+// ============================================================
+// REPORTS
+// ============================================================
 // ============================================================
 // REPORTS
 // ============================================================
